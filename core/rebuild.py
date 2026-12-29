@@ -70,6 +70,25 @@ DEF_OUT = Path.cwd() / "recovered.mcp"
 DEF_WORK = Path.cwd() / "mcgs-rebuild-work"
 
 
+def assembler_classes_ok(classes_dir):
+    """True khi co class chinh VA class noi bo tong hop ($1...).
+
+    javac sinh McgsJetAssembler$1.class cho switch tren enum; goi chi
+    co class chinh thi verify sap NoClassDefFoundError (loi v1.1.2).
+    """
+    d = Path(classes_dir)
+    return (d / "McgsJetAssembler.class").exists() and any(
+        d.glob("McgsJetAssembler$*.class"))
+
+
+def require_assembler_classes(classes_dir):
+    if not assembler_classes_ok(classes_dir):
+        raise SystemExit(
+            f"Thieu class assembler trong {classes_dir}: can ca "
+            "McgsJetAssembler.class va McgsJetAssembler$*.class "
+            "(class noi bo) - build lai exe bang BUILD-EXE.bat")
+
+
 def java_tool(name):
     import os
     # Runtime portable nhúng trong exe: java.exe từ Temurin JRE đóng kèm.
@@ -574,7 +593,7 @@ def main():
         f"{j.name} ({j.stat().st_size}B)" for j in jar_files), flush=True)
     # Assembler biên dịch sẵn lúc build exe (khách chỉ cần JRE, không JDK).
     prebuilt = os.environ.get("MCGS_ASSEMBLER_CLASSES")
-    if prebuilt and (Path(prebuilt) / "McgsJetAssembler.class").exists():
+    if prebuilt and assembler_classes_ok(prebuilt):
         classes_dir = Path(prebuilt)
     else:
         classes_dir = work / "classes"
@@ -582,9 +601,7 @@ def main():
              "-d", classes_dir, java_stage / "McgsJetAssembler.java"])
     env = dict(os.environ, LANG="C.UTF-8", PYTHONUTF8="1")
     sep = sep_cp
-    if not (Path(classes_dir) / "McgsJetAssembler.class").exists():
-        raise SystemExit(
-            f"Thiếu McgsJetAssembler.class trong {classes_dir}")
+    require_assembler_classes(classes_dir)
     staged_out = work / "recovered-staged.mcp"
     if staged_out.exists():
         staged_out.unlink()

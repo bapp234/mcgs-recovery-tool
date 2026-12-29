@@ -259,6 +259,25 @@ def write_report(path, info, out_mcp, extra_lines):
     Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def assembler_classes_ok(classes_dir):
+    """True khi co class chinh VA class noi bo tong hop ($1...).
+
+    javac sinh McgsJetAssembler$1.class cho switch tren enum; goi chi
+    co class chinh thi verify sap NoClassDefFoundError (loi v1.1.2).
+    """
+    d = Path(classes_dir)
+    return (d / "McgsJetAssembler.class").exists() and any(
+        d.glob("McgsJetAssembler$*.class"))
+
+
+def require_assembler_classes(classes_dir):
+    if not assembler_classes_ok(classes_dir):
+        raise SystemExit(
+            f"Thieu class assembler trong {classes_dir}: can ca "
+            "McgsJetAssembler.class va McgsJetAssembler$*.class "
+            "(class noi bo) - build lai exe bang BUILD-EXE.bat")
+
+
 def _java_tool(name):
     if name == "java" and os.environ.get("MCGS_JAVA"):
         return os.environ["MCGS_JAVA"]
@@ -461,7 +480,7 @@ def reset_project_password(mcp_bytes, out_mcp, runtime_accessright=None,
         sep0 = ";" if os.name == "nt" else ":"
         cp = sep0.join(str(j) for j in sorted((stage / "jars").glob("*.jar")))
         prebuilt = os.environ.get("MCGS_ASSEMBLER_CLASSES")
-        if prebuilt and (Path(prebuilt) / "McgsJetAssembler.class").exists():
+        if prebuilt and assembler_classes_ok(prebuilt):
             classes = Path(prebuilt)
         else:
             classes = tmp / "classes"
@@ -470,6 +489,7 @@ def reset_project_password(mcp_bytes, out_mcp, runtime_accessright=None,
                        str(stage / "McgsJetAssembler.java")],
                       dict(os.environ, PYTHONUTF8="1"),
                       "Biên dịch McgsJetAssembler")
+        require_assembler_classes(classes)
         sep = ";" if os.name == "nt" else ":"
         java_cp = f"{classes}{sep}{cp}"
         env = dict(os.environ, PYTHONUTF8="1", LANG="C.UTF-8")

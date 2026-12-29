@@ -214,7 +214,15 @@ fn run_core_inner(core: &Path, args: &[String], tx: &Sender<String>) -> i32 {
     // Assembler .class: ưu tiên bản giải mã cùng lõi, sau đó runtime cũ.
     let classes: Option<PathBuf> = {
         let in_core = core.join("classes");
-        if in_core.join("McgsJetAssembler.class").exists() {
+        // Cần cả class nội bộ McgsJetAssembler$*.class, thiếu là
+        // verify sập NoClassDefFoundError (lỗi v1.1.2).
+        let has_inner = std::fs::read_dir(&in_core).is_ok_and(|rd| {
+            rd.filter_map(|e| e.ok()).any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("McgsJetAssembler$") && n.ends_with(".class")
+            })
+        });
+        if in_core.join("McgsJetAssembler.class").exists() && has_inner {
             Some(in_core)
         } else {
             rt.as_ref().and_then(|r| r.classes.clone())

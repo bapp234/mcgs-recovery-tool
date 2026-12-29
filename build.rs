@@ -5,9 +5,12 @@
 //! 2. Nhúng runtime portable (Python embeddable + Temurin JRE) từ
 //!    runtime/runtime.zip do BUILD-EXE.ps1 tạo. Không có file đó
 //!    (build dev/Linux) thì nhúng rỗng, app fallback Python/JDK hệ thống.
-//!    McgsJetAssembler.class KHÔNG nằm trong runtime.zip nữa: nó được
-//!    mã hóa vào core.pack (runtime/classes/McgsJetAssembler.class do
-//!    BUILD-EXE.ps1 biên dịch) và giải mã vào thư mục lõi tạm lúc chạy.
+//!    McgsJetAssembler*.class KHÔNG nằm trong runtime.zip nữa: TOÀN BỘ
+//!    *.class trong runtime/classes (gồm class nội bộ tổng hợp
+//!    McgsJetAssembler$1.class do switch enum sinh ra) được mã hóa vào
+//!    core.pack và giải mã vào thư mục lõi tạm lúc chạy. Thiếu class
+//!    nội bộ thì build PANIC rõ ràng (v1.1.2 chỉ đóng class chính nên
+//!    verify sập NoClassDefFoundError: McgsJetAssembler$1 trên Windows).
 
 #[path = "src/pack_crypto.rs"]
 mod pack_crypto;
@@ -57,14 +60,54 @@ fn main() {
         files.push((rel.to_string(), bytes));
     }
     // Assembler đã biên dịch (chỉ có khi BUILD-EXE.ps1 đã chạy).
-    let class_path = manifest
-        .join("runtime")
-        .join("classes")
-        .join("McgsJetAssembler.class");
-    println!("cargo:rerun-if-changed={}", class_path.display());
-    if class_path.exists() {
-        let bytes = std::fs::read(&class_path).expect("đọc McgsJetAssembler.class");
-        files.push(("classes/McgsJetAssembler.class".to_string(), bytes));
+    // Đóng TOÀN BỘ *.class: javac sinh thêm class nội bộ tổng hợp
+    // McgsJetAssembler$1.class (switch trên enum DataType trong
+    // unmapType); chỉ đóng class chính thì lúc verify Java sập
+    // NoClassDefFoundError: McgsJetAssembler$1 (lỗi v1.1.2).
+    let classes_dir = manifest.join("runtime").join("classes");
+    println!("cargo:rerun-if-changed={}", classes_dir.display());
+    if classes_dir.is_dir() {
+        let mut class_files: Vec<PathBuf> = std::fs::read_dir(&classes_dir)
+            .expect("đọc runtime/classes")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "class"))
+            .collect();
+        class_files.sort();
+        let names: Vec<String> = class_files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "McgsJetAssembler.class"),
+            "runtime/classes thiếu McgsJetAssembler.class (có: {names:?}) — chạy lại BUILD-EXE.ps1"
+        );
+        // Mọi tham chiếu McgsJetAssembler$... trong constant pool của
+        // các class phải có file tương ứng, thiếu là build fail ngay
+        // thay vì sập lúc khách chạy.
+        let mut packed: Vec<(String, Vec<u8>)> = Vec::new();
+        for path in &class_files {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let bytes = std::fs::read(path).expect("đọc .class assembler");
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            packed.push((name, bytes));
+        }
+        for (name, bytes) in &packed {
+            let text = String::from_utf8_lossy(bytes);
+            for (i, _) in text.match_indices("McgsJetAssembler$") {
+                let tail: String = text[i..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '$' || *c == '_')
+                    .collect();
+                let need = format!("{tail}.class");
+                assert!(
+                    names.contains(&need),
+                    "{name} tham chiếu {tail} nhưng runtime/classes thiếu {need} (có: {names:?}) — biên dịch lại assembler, đừng chỉ copy class chính"
+                );
+            }
+        }
+        for (name, bytes) in packed {
+            files.push((format!("classes/{name}"), bytes));
+        }
     }
     let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
     let pack = pack_crypto::pack_files(&refs);

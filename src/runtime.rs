@@ -1,5 +1,5 @@
 //! Runtime portable nhúng trong exe: Python embeddable chính thức +
-//! Eclipse Temurin JRE + McgsJetAssembler.class biên dịch sẵn.
+//! Eclipse Temurin JRE + McgsJetAssembler*.class biên dịch sẵn.
 //! Khách không cần cài Python/JDK, không cần PATH. Lần đầu chạy,
 //! runtime.zip được giải nén ra thư mục ASCII an toàn (javac/java đọc
 //! filename theo codepage hệ thống nên đường dẫn phải ASCII).
@@ -13,7 +13,7 @@ static RUNTIME_ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.zi
 pub struct Runtime {
     pub python: PathBuf,
     pub java: PathBuf,
-    /// Thư mục chứa McgsJetAssembler.class nếu runtime.zip còn đóng
+    /// Thư mục chứa McgsJetAssembler*.class nếu runtime.zip còn đóng
     /// kèm (bản cũ). Bản mới: class nằm mã hóa trong core.pack.
     pub classes: Option<PathBuf>,
 }
@@ -71,10 +71,15 @@ fn runtime_in(dir: &Path) -> Option<Runtime> {
         Some(Runtime {
             python,
             java,
-            classes: classes
-                .join("McgsJetAssembler.class")
-                .exists()
-                .then_some(classes),
+            // Cần cả class nội bộ $*.class (lỗi v1.1.2 thiếu $1).
+            classes: (classes.join("McgsJetAssembler.class").exists()
+                && std::fs::read_dir(&classes).is_ok_and(|rd| {
+                    rd.filter_map(|e| e.ok()).any(|e| {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        n.starts_with("McgsJetAssembler$") && n.ends_with(".class")
+                    })
+                }))
+            .then_some(classes),
         })
     } else {
         None

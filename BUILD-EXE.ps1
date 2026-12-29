@@ -1,5 +1,5 @@
 # Build 1 file exe cho khach: nhung Python embeddable + Temurin JRE +
-# McgsJetAssembler.class bien dich san. Khach khong can cai Python/JDK.
+# McgsJetAssembler*.class (gom class noi bo $1) bien dich san. Khach khong can cai Python/JDK.
 # Chay tren Windows cua Amelia (can Rust + JDK 17+ de bien dich assembler,
 # lan dau can mang tai runtime ~60MB, cache trong runtime-cache\).
 $ErrorActionPreference = 'Stop'
@@ -80,17 +80,26 @@ Copy-Item "$($jreRoot.FullName)\*" "$stage\jre" -Recurse -Force
 # giu legal/ (license GPLv2+CE bat buoc kem theo).
 # Assembler .class KHONG nam trong runtime.zip: build.rs ma hoa no vao
 # core.pack cung loi Python, giai ma vao thu muc tam luc chay.
+# Xoa class cu truoc khi bien dich: tranh dong goi class thua/thieu.
+# javac sinh ca class noi bo tong hop McgsJetAssembler$1.class (switch
+# enum); build.rs dong TOAN BO *.class vao core.pack. Thieu $ class la
+# Fail ngay (v1.1.2 chi dong class chinh, verify sap NoClassDefFoundError).
+if (Test-Path 'runtime\classes') { Remove-Item 'runtime\classes' -Recurse -Force }
 New-Item -ItemType Directory -Force 'runtime\classes' | Out-Null
 $jarCp = (Get-ChildItem 'core\jars\*.jar' | ForEach-Object FullName) -join ';'
 & $javac --release 17 -encoding UTF-8 -cp $jarCp -d 'runtime\classes' 'core\McgsJetAssembler.java'
 if ($LASTEXITCODE -ne 0) { Fail 'Bien dich McgsJetAssembler loi' }
+$classFiles = Get-ChildItem 'runtime\classes\*.class'
+if (-not ($classFiles | Where-Object Name -eq 'McgsJetAssembler.class')) { Fail 'Thieu McgsJetAssembler.class sau khi bien dich' }
+if (-not ($classFiles | Where-Object Name -like 'McgsJetAssembler$*.class')) { Fail 'Thieu class noi bo McgsJetAssembler$*.class sau khi bien dich - exe se sap NoClassDefFoundError luc verify' }
+Write-Host ("Assembler classes: " + (($classFiles | ForEach-Object Name) -join ', '))
 if (Test-Path "$stage\python\LICENSE.txt") { Copy-Item "$stage\python\LICENSE.txt" "$stage\LICENSES\Python-LICENSE.txt" }
 @{
     python = '3.12.10 embeddable amd64 (python.org, PSF License)'
     python_sha256 = $pyHash
     jre = "Eclipse Temurin $jreVersion JRE Windows x64 (Adoptium, GPLv2 with Classpath Exception)"
     jre_sha256 = $jrePkg.checksum.ToLower()
-    assembler = 'McgsJetAssembler.class bien dich --release 17, ma hoa trong core.pack'
+    assembler = 'McgsJetAssembler*.class (gom $1) bien dich --release 17, ma hoa trong core.pack'
 } | ConvertTo-Json | Set-Content "$stage\runtime.json" -Encoding UTF8
 
 # --- Nen runtime.zip (duong dan forward-slash cho extractor trong exe) ---
