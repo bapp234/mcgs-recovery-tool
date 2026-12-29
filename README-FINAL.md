@@ -43,12 +43,28 @@ Kiến trúc GitHub (2 repo):
 - **Phát hành: `bapp234/mcgs-recovery-tool-releases` — PUBLIC, chỉ chứa bản build** (`update.json` ở nhánh `main` + file exe đính kèm GitHub Releases). Repo private thì khách tải release asset phải có token/đăng nhập, nên không dùng repo source để phát hành; nhúng token vào exe là lộ token. Repo releases public thì khách tải cập nhật **không cần tài khoản GitHub**. Đánh đổi: ai cũng tải được exe demo (vẫn khóa demo 3 lượt + key theo máy), source vẫn kín.
 - Tool đọc manifest tại `https://raw.githubusercontent.com/bapp234/mcgs-recovery-tool-releases/main/update.json`.
 
-Quy trình ra bản mới:
-1. Tăng `version` trong `Cargo.toml`, chạy `BUILD-EXE.bat` → ra `dist\khach\MCGS-Recovery-Tool.exe` + `dist\khach\update.json` (đã điền version, SHA-256, URL tải `releases/latest/download/...`).
-2. Tự test exe (mở tool, CHẠY 1 backup, F4 trong McgsPro).
-3. Ở repo `mcgs-recovery-tool-releases`: tạo Release tag `v<version>`, đính kèm `MCGS-Recovery-Tool.exe` (đúng tên này), publish.
-4. Commit `update.json` mới lên nhánh `main` của repo releases (ghi chú thay đổi vào trường `notes` nếu muốn).
-5. Khách bấm Kiểm tra cập nhật: tool tải manifest, so phiên bản, tải exe, **kiểm SHA-256 khớp mới thay**, đổi tên bản cũ thành `.old.exe`, tự khởi động lại. Mất mạng/manifest lỗi thì log cảnh báo, tool dùng tiếp bình thường.
+Quy trình ra bản mới (tự động từ 2026-12-29, Amelia không build tay nữa):
+1. Tăng `version` trong `Cargo.toml`, push lên repo private, tạo tag `v<version>`
+   (tag phải khớp Cargo.toml, lệch là workflow dừng). Hoặc tab Actions →
+   Build + Release → Run workflow (version lấy từ Cargo.toml, điền notes nếu muốn).
+2. GitHub Actions (`.github/workflows/release.yml`, windows-latest) tự: khôi phục
+   binary assets (`ci/restore-binaries.ps1`: base64 font/component/typeinfo +
+   jars Maven Central, kiểm SHA-256 hết), ghi khóa riêng từ secret
+   `MCGS_LICENSE_PRIVATE_KEY` vào file tạm, chạy `BUILD-EXE.ps1 -Ci`
+   (Python embeddable + Temurin JRE tải + kiểm SHA, javac assembler đủ `$` class,
+   cargo build release, public key suy từ khóa riêng — khớp exe v1.1.3 nếu secret
+   là đúng khóa admin hiện tại; secret `MCGS_LICENSE_PUBLIC_KEY` nếu có sẽ chặn
+   khi lệch), xóa khóa riêng khỏi runner.
+3. Workflow tự tạo Release `v<version>` ở repo releases bằng secret
+   `RELEASES_TOKEN` (fine-grained PAT, Contents RW chỉ repo releases), đính exe,
+   tính SHA-256, commit `update.json` mới lên `main` repo releases.
+4. Khách bấm Kiểm tra cập nhật: tool tải manifest, so phiên bản, tải exe, **kiểm SHA-256 khớp mới thay**, đổi tên bản cũ thành `.old.exe`, tự khởi động lại. Mất mạng/manifest lỗi thì log cảnh báo, tool dùng tiếp bình thường.
+
+Secrets dán một lần ở repo private (Settings → Secrets and variables → Actions):
+`MCGS_LICENSE_PRIVATE_KEY` (nội dung `admin\mcgs-license-private.key`, đã dán
+2026-12-29), `MCGS_LICENSE_PUBLIC_KEY` (khuyến nghị, nội dung
+`admin\license_public_key.txt`), `RELEASES_TOKEN` (fine-grained PAT chỉ repo
+releases, Contents: Read and write). Khóa riêng KHÔNG commit vào repo.
 
 ## Chống dịch ngược (mức obfuscation)
 - Lõi (Python core, `typeinfo_336.bin`, `McgsJetAssembler.java`/`.class`, jars) được **mã hóa ChaCha20 + HMAC-SHA256 lúc build** (`build.rs` → `core.pack` nhúng trong exe). Lúc chạy giải mã vào thư mục tạm riêng, khóa quyền chỉ user hiện tại (icacls), **xóa ngay sau khi chạy xong** — không để `.py` đọc được trong thư mục runtime cố định. Python/JRE portable (phần mềm công khai) vẫn giải nén bình thường.

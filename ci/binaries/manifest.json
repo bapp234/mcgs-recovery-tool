@@ -1,0 +1,80 @@
+[
+ {
+  "path": "core/typeinfo_336.bin",
+  "b64": "typeinfo_336.bin.b64",
+  "sha256": "015dab8a40187b8fef77b562901c215419bbf185805e41b1cbaf2a5db05ee674",
+  "bytes": 121308
+ },
+ {
+  "path": "core/linguist_336.bin",
+  "b64": "linguist_336.bin.b64",
+  "sha256": "7fba62bc1890537ffbfc096f8e3c4fce2dcb1d6b8969af16f6c6aa59a8a1ba01",
+  "bytes": 397802
+ },
+ {
+  "path": "assets/BeVietnamPro-Regular.ttf",
+  "b64": "BeVietnamPro-Regular.ttf.b64",
+  "sha256": "cd1ef6e9d7db28ad5cdb88a65ccbe693870e60d340b791f349d248342b4fe4c3",
+  "bytes": 132948
+ },
+ {
+  "path": "assets/BeVietnamPro-Bold.ttf",
+  "b64": "BeVietnamPro-Bold.ttf.b64",
+  "sha256": "7f738fe5c43c8872807b20e2d30d42163618de8a4daf7f48a939adac32c16847",
+  "bytes": 140300
+ },
+ {
+  "path": "assets/DejaVuSans.ttf",
+  "b64": "DejaVuSans.ttf.b64",
+  "sha256": "ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280",
+  "bytes": 759720
+ },
+ {
+  "path": "assets/DejaVuSansMono.ttf",
+  "b64": "DejaVuSansMono.ttf.b64",
+  "sha256": "c805f9436dbc268644c1d9584f01a601a653e028e08fd74b9b949f6cf8304d88",
+  "bytes": 343140
+ },
+ {
+  "path": "assets/activex/外挂版本构件/报警浏览动画构件/AlarmTableView.ui",
+  "b64": "AlarmTableView.ui.b64",
+  "sha256": "e6e0c5c2a44c6fd4717528a0de5ed6103957be85d319dc7d693f9e311984ead7",
+  "bytes": 281600
+ },
+ {
+  "path": "assets/activex/外挂版本构件/报警条动画构件/AlarmScrollBar.ui",
+  "b64": "AlarmScrollBar.ui.b64",
+  "sha256": "6de393b03d99eec6cf4acbf221685b4d698088ab7b5fe6186628f033581cffe0",
+  "bytes": 158720
+ },
+ {
+  "path": "assets/activex/外挂版本构件/配方构件/DrawRecipe.ui",
+  "b64": "DrawRecipe.ui.b64",
+  "sha256": "409508719a58c569c6069083a0aa22dd38eeb61dd4e08d67c6b5211a1d75b4e7",
+  "bytes": 496640
+ },
+ {
+  "path": "assets/activex/外挂版本构件/GIF/DrawGif.ui",
+  "b64": "DrawGif.ui.b64",
+  "sha256": "713eccf1a8b7aad2f4356a7e32f66da539c7760787841e6ce160f76881228121",
+  "bytes": 178176
+ },
+ {
+  "path": "assets/activex/外挂版本构件/XY曲线/XYPicture.ui",
+  "b64": "XYPicture.ui.b64",
+  "sha256": "b6b9125d1c6734366838933594917a842c68124580c716d04cdcdbe56f81c6af",
+  "bytes": 297984
+ },
+ {
+  "path": "assets/activex/外挂版本构件/二维码/DrawQRcode.ui",
+  "b64": "DrawQRcode.ui.b64",
+  "sha256": "c903a1910af837105f83bff52542bb409f4ebe85f440797c0735c5f7076c8627",
+  "bytes": 184320
+ },
+ {
+  "path": "assets/activex/外挂版本构件/键盘按钮动画构件/DrawButtonKeycode.ui",
+  "b64": "DrawButtonKeycode.ui.b64",
+  "sha256": "a8806912a157fc721335abf451b8d35e21c33d02fe55c3db52203300edcacef9",
+  "bytes": 193536
+ }
+]

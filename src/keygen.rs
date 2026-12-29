@@ -43,6 +43,14 @@ fn main(){
                 println!("Khóa công khai: {}",pub_path.display());
             }
         }
+        Some("pubkey") if args.len()>=2=>{
+            // CI: suy khóa công khai từ khóa riêng (secret) để nhúng vào exe,
+            // không cần commit license_public_key.txt thật.
+            let priv_hex=std::fs::read_to_string(&args[1]).expect("Không đọc được khóa riêng");
+            let seed=unhex(&priv_hex).expect("Khóa riêng hỏng");
+            let sk=SigningKey::from_bytes(seed.as_slice().try_into().expect("Khóa riêng phải 32 byte"));
+            println!("{}",hex(sk.verifying_key().as_bytes()));
+        }
         Some("issue") if args.len()>=3=>{
             let priv_hex=std::fs::read_to_string(&args[1]).expect("Không đọc được khóa riêng");
             let seed=unhex(&priv_hex).expect("Khóa riêng hỏng");
@@ -53,6 +61,6 @@ fn main(){
             let sig=sk.sign(&bytes);
             println!("MCGS1.{}.{}",b64url(&bytes),b64url(&sig.to_bytes()));
         }
-        _=>{eprintln!("Cách dùng:\n  mcgs-keygen init <thư_mục_admin>\n  mcgs-keygen issue <mcgs-license-private.key> <MÃ-MÁY>");std::process::exit(2);}
+        _=>{eprintln!("Cách dùng:\n  mcgs-keygen init <thư_mục_admin>\n  mcgs-keygen issue <mcgs-license-private.key> <MÃ-MÁY>\n  mcgs-keygen pubkey <mcgs-license-private.key>");std::process::exit(2);}
     }
 }

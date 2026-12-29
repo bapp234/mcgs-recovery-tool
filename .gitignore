@@ -25,3 +25,12 @@ __pycache__/
 # Misc
 *.log
 .DS_Store
+
+# Binary giai ma tu ci/binaries/*.b64 + jars Maven (ci/restore-binaries.ps1)
+/assets/*.ttf
+/assets/activex/
+/core/*.bin
+/core/jars/
+/runtime-cache/
+/runtime-stage/
+/releases-repo/

@@ -2,11 +2,12 @@
 # McgsJetAssembler*.class (gom class noi bo $1) bien dich san. Khach khong can cai Python/JDK.
 # Chay tren Windows cua Amelia (can Rust + JDK 17+ de bien dich assembler,
 # lan dau can mang tai runtime ~60MB, cache trong runtime-cache\).
+param([switch]$Ci)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-function Fail($msg) { Write-Host "[LOI] $msg" -ForegroundColor Red; Read-Host 'Nhan Enter de dong'; exit 1 }
+function Fail($msg) { Write-Host "[LOI] $msg" -ForegroundColor Red; if (-not $Ci) { Read-Host 'Nhan Enter de dong' }; exit 1 }
 function Sha256($path) { (Get-FileHash $path -Algorithm SHA256).Hash.ToLower() }
 
 # --- Rust ---
@@ -17,13 +18,23 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Fail 'Chua co Rust
 
 # --- Cap khoa license (lan dau) ---
 if (-not (Test-Path 'admin\mcgs-license-private.key')) {
+    if ($Ci) { Fail 'CI thieu khoa rieng: workflow phai ghi secret MCGS_LICENSE_PRIVATE_KEY vao admin\mcgs-license-private.key truoc. Khong tu tao khoa moi tren CI (key da cap cho khach se khong khop).' }
     Write-Host 'Lan dau: tao cap khoa license rieng cho Amelia...'
     cargo build --release --bin mcgs-keygen
     if ($LASTEXITCODE -ne 0) { Fail 'Build keygen loi' }
     & 'target\release\mcgs-keygen.exe' init admin
     if ($LASTEXITCODE -ne 0) { Fail 'Tao khoa loi' }
 }
-Copy-Item 'admin\license_public_key.txt' 'src\license_public_key.txt' -Force
+if (Test-Path 'admin\license_public_key.txt') {
+    Copy-Item 'admin\license_public_key.txt' 'src\license_public_key.txt' -Force
+} else {
+    cargo build --release --bin mcgs-keygen
+    if ($LASTEXITCODE -ne 0) { Fail 'Build keygen loi' }
+    $pub = & 'target\release\mcgs-keygen.exe' pubkey 'admin\mcgs-license-private.key'
+    if ($LASTEXITCODE -ne 0 -or -not $pub) { Fail 'Suy khoa cong khai tu khoa rieng loi' }
+    Set-Content 'src\license_public_key.txt' $pub.Trim() -NoNewline -Encoding ascii
+    Write-Host 'Da suy khoa cong khai tu khoa rieng (CI).'
+}
 
 # --- Tai runtime portable (cache + kiem tra SHA-256) ---
 New-Item -ItemType Directory -Force 'runtime-cache' | Out-Null
@@ -133,7 +144,7 @@ Write-Host 'Giu rieng dist\admin\ (keygen + khoa rieng, TUYET DOI khong gui khac
 $exeHash = Sha256 'dist\khach\MCGS-Recovery-Tool.exe'
 Write-Host "SHA-256 exe (dan vao manifest cap nhat): $exeHash"
 $ver = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-@{ version = $ver; url = 'https://github.com/bapp234/mcgs-recovery-tool-releases/releases/latest/download/MCGS-Recovery-Tool.exe'; sha256 = $exeHash; notes = '' } |
+@{ version = $ver; url = "https://github.com/bapp234/mcgs-recovery-tool-releases/releases/download/v$ver/MCGS-Recovery-Tool.exe"; sha256 = $exeHash; notes = '' } |
     ConvertTo-Json | Set-Content 'dist\khach\update.json' -Encoding UTF8
 Write-Host 'Da tao dist\khach\update.json: tao GitHub Release o repo mcgs-recovery-tool-releases, dinh kem exe, roi commit update.json len nhanh main cua repo do (xem README-FINAL.md).'
-Read-Host 'Nhan Enter de dong'
+if (-not $Ci) { Read-Host 'Nhan Enter de dong' }
