@@ -272,14 +272,14 @@ fn run_core_inner(core: &Path, args: &[String], tx: &Sender<String>) -> i32 {
     code
 }
 
-fn recover_one(input:&str,out_root:&Path,reserved:&mut Vec<PathBuf>,tx:&Sender<String>,replace_plugins:bool,reset_password:bool) -> i32 {
+fn recover_one(input:&str,out_root:&Path,reserved:&mut Vec<PathBuf>,tx:&Sender<String>,replace_plugins:bool,reset_password:bool) -> (i32, PathBuf) {
     // Tự bổ sung component ActiveX còn thiếu + cảnh báo locale
     // (chạy 1 lần/tiến trình, các lần sau lấy cảnh báo đã lưu).
     let env_warnings=activex::ensure(&mut |l|{let _=tx.send(l);});
     let st=license::load_state();
     if !st.full && st.demo_remaining()==0 {
         let _=tx.send("[XX] Bản dùng thử đã hết lượt. Vào menu Kích hoạt(K) để nhập key.".into());
-        return 3;
+        return (3, out_root.to_path_buf());
     }
     let mut out=unique_output_dir(out_root,Path::new(input),reserved);
     if !st.full {
@@ -311,7 +311,7 @@ fn recover_one(input:&str,out_root:&Path,reserved:&mut Vec<PathBuf>,tx:&Sender<S
     if code==0 && !st.full {
         license::record_demo_success();
     }
-    code
+    (code, out)
 }
 
 /// Cờ thay plugin thiếu component: mặc định TẮT (bảng Recipe/báo lỗi
@@ -343,7 +343,7 @@ fn cli(args: &[String]) -> i32 {
             let (replace,reset,rest)=parse_replace_flag(&args[1..]);
             if rest.len()!=2 { eprintln!("Cách dùng: mcgs-recovery-tool recover [--replace-plugins] [--reset-project-password] <backup> <thư_mục_xuất_chung>"); 2 }
             else { let mut reserved=Vec::new();
-                recover_one(&rest[0],&PathBuf::from(&rest[1]),&mut reserved,&tx,replace,reset) }
+                recover_one(&rest[0],&PathBuf::from(&rest[1]),&mut reserved,&tx,replace,reset).0 }
         }
         "batch" if args.len() >= 3 => {
             let (replace,reset,rest)=parse_replace_flag(&args[1..]);
@@ -355,7 +355,7 @@ fn cli(args: &[String]) -> i32 {
                 let total=rest.len()-1; let mut ok=0usize; let mut fail=0usize;
                 for (i,input) in rest[1..].iter().enumerate() {
                     let _=tx.send(format!("[OK] [{}/{}] {}",i+1,total,input));
-                    let c=recover_one(input,&out_root,&mut reserved,&tx,replace,reset);
+                    let (c,_out)=recover_one(input,&out_root,&mut reserved,&tx,replace,reset);
                     if c!=0{code=c;fail+=1;}else{ok+=1;}
                 }
                 let _=tx.send(format!("[{}] Tổng kết hàng đợi: {ok}/{total} thành công, {fail} thất bại.",if fail==0{"OK"}else{"!!"}));
@@ -398,6 +398,19 @@ fn open_folder(path: &Path) {
     let _ = Command::new("xdg-open").arg(path).spawn();
 }
 
+/// Mở file bằng ứng dụng mặc định (file .MCP -> McgsPro).
+fn open_file(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        let _ = no_window(&mut cmd).args(["/C", "start", "", &path.to_string_lossy()]).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
 /// Chống debug cơ bản (chỉ bản release/Windows): đang bị debugger
 /// gắn vào thì ghi log và thoát lịch sự. Không dùng kỹ thuật hung
 /// hăng để tránh antivirus báo nhầm.
@@ -433,6 +446,9 @@ const AMBER: Color32 = Color32::from_rgb(0xf5, 0xa6, 0x23);
 const GREEN: Color32 = Color32::from_rgb(0x8f, 0xd1, 0x8f);
 const RED: Color32 = Color32::from_rgb(0xff, 0x8a, 0x80);
 const LOG_BG: Color32 = Color32::from_rgb(0x0f, 0x11, 0x14);
+const YELLOW: Color32 = Color32::from_rgb(0xf5, 0xc5, 0x42);
+const PATH_BLUE: Color32 = Color32::from_rgb(0x79, 0xc0, 0xff);
+const SELECT_BG: Color32 = Color32::from_rgb(0x5a, 0x43, 0x0d);
 
 fn txt(s: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(s).font(FontId::new(size, FontFamily::Proportional)).color(color)
@@ -498,12 +514,138 @@ enum Modal {
     About,
 }
 
+
+#[derive(Clone, Copy, PartialEq)]
+enum ItemStatus { Waiting, Running, Done, Failed }
+
+#[derive(Clone)]
+struct QueueItem {
+    path: String,
+    status: ItemStatus,
+    out_dir: Option<PathBuf>,
+    out_file: Option<PathBuf>,
+}
+
+impl QueueItem {
+    fn new(path: String) -> Self { Self { path, status: ItemStatus::Waiting, out_dir: None, out_file: None } }
+    fn name(&self) -> String {
+        Path::new(&self.path).file_name().map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.trim().is_empty()).unwrap_or_else(|| self.path.clone())
+    }
+}
+
+#[derive(Clone)]
+struct ResultBlock {
+    success: bool,
+    out_dir: PathBuf,
+    out_file: Option<PathBuf>,
+    size_bytes: Option<u64>,
+    windows: Option<u64>,
+    controls: Option<u64>,
+}
+
+#[derive(Clone)]
+enum LogEntry {
+    Line(String),
+    Result(ResultBlock),
+}
+
+impl LogEntry {
+    fn plain(&self) -> String {
+        match self {
+            LogEntry::Line(l) => l.clone(),
+            LogEntry::Result(r) => {
+                let sep = "=".repeat(64);
+                let mut out = format!("{sep}\nKẾT QUẢ: {}\nThư mục xuất: {}\n",
+                    if r.success { "THÀNH CÔNG" } else { "THẤT BẠI" }, r.out_dir.display());
+                match &r.out_file {
+                    Some(f) => {
+                        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let mut meta = Vec::new();
+                        if let Some(b) = r.size_bytes { meta.push(format!("{:.2} MB", b as f64 / 1_048_576.0).replace('.', ",")); }
+                        if let Some(w) = r.windows { meta.push(format!("{w} cửa sổ")); }
+                        if let Some(c) = r.controls { meta.push(format!("{c} control")); }
+                        if meta.is_empty() { out.push_str(&format!("File xuất: {name}\n")); }
+                        else { out.push_str(&format!("File xuất: {name} ({})\n", meta.join(" · "))); }
+                    }
+                    None => out.push_str("File xuất: không có\n"),
+                }
+                out.push_str(&sep);
+                out
+            }
+        }
+    }
+}
+
+enum GuiMsg {
+    Line(String),
+    ItemStart(usize),
+    ItemDone(usize, ResultBlock),
+}
+
+/// Rút gọn đường dẫn dài để hiện cột trái: giữ đầu + đuôi.
+fn shorten_path(path: &str, max: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max { return path.to_string(); }
+    let head: String = chars.iter().take(14).collect();
+    let tail: String = chars.iter().skip(chars.len() - (max - 15)).collect();
+    format!("{head}…{tail}")
+}
+
+/// Tô màu một dòng log: tiền tố [OK] xanh/[!!] vàng/[XX] đỏ,
+/// đường dẫn (X:\\... hoặc *.mcp) xanh dương, còn lại chữ thường.
+fn log_layout(line: &str) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let font = FontId::new(12.0, FontFamily::Monospace);
+    let fmt = |color: Color32| TextFormat { font_id: font.clone(), color, ..Default::default() };
+    let mut job = LayoutJob::default();
+    let (tag, rest) = if let Some(r) = line.strip_prefix("[OK]") { (Some(("[OK]", GREEN)), r) }
+        else if let Some(r) = line.strip_prefix("[!!]") { (Some(("[!!]", YELLOW)), r) }
+        else if let Some(r) = line.strip_prefix("[XX]") { (Some(("[XX]", RED)), r) }
+        else { (None, line) };
+    if let Some((t, c)) = tag { job.append(t, 0.0, fmt(c)); }
+    // Tìm đoạn đường dẫn: mẫu ổ đĩa X:\\ tới cuối dòng hoặc " -> ",
+    // và tên file .mcp đứng riêng.
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+    while i < rest.len() {
+        let is_drive = i + 2 < rest.len() && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':' && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+            && (i == 0 || bytes[i - 1] == b' ');
+        if is_drive {
+            if plain_start < i { job.append(&rest[plain_start..i], 0.0, fmt(TEXT)); }
+            let mut end = rest.len();
+            if let Some(pos) = rest[i..].find(" -> ") { end = i + pos; }
+            job.append(&rest[i..end], 0.0, fmt(PATH_BLUE));
+            i = end; plain_start = end;
+            continue;
+        }
+        i += rest[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    if plain_start < rest.len() {
+        // Tô xanh tên file .mcp trong phần còn lại nếu có.
+        let tail = &rest[plain_start..];
+        if let Some(pos) = tail.to_lowercase().find(".mcp") {
+            let start = tail[..pos].rfind(|c: char| c.is_whitespace()).map(|p| p + 1).unwrap_or(0);
+            if start > 0 { job.append(&tail[..start], 0.0, fmt(TEXT)); }
+            job.append(&tail[start..pos + 4], 0.0, fmt(PATH_BLUE));
+            if pos + 4 < tail.len() { job.append(&tail[pos + 4..], 0.0, fmt(MUTED)); }
+        } else {
+            job.append(tail, 0.0, fmt(TEXT));
+        }
+    }
+    job
+}
+
 struct App {
-    folders: Vec<String>,
+    folders: Vec<QueueItem>,
     output_dir: String,
-    log: Vec<String>,
+    log: Vec<LogEntry>,
+    log_focused: bool,
+    log_selected_all: bool,
     running: bool,
-    rx: Option<Receiver<String>>,
+    rx: Option<Receiver<GuiMsg>>,
     done_rx: Option<Receiver<i32>>,
     license: license::LicenseState,
     key_input: String,
@@ -518,19 +660,19 @@ struct App {
 impl Default for App {
     fn default() -> Self {
         let (keys, key_warn) = keybindings::load();
-        let mut log = Vec::new();
+        let mut log: Vec<LogEntry> = Vec::new();
         if let Some(w) = key_warn {
-            log.push(w);
+            log.push(LogEntry::Line(classify(&w)));
         }
         // Kiểm tra/bổ sung component ActiveX ngay khi mở tool.
-        activex::ensure(&mut |l| log.push(classify(&l)));
+        activex::ensure(&mut |l| log.push(LogEntry::Line(classify(&l))));
         let output_dir = license::get_setting("output_dir")
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_default();
         if output_dir.is_empty() {
-            log.push("[OK] Chọn thư mục backup rồi bấm CHẠY.".into());
+            log.push(LogEntry::Line("[OK] Chọn thư mục backup rồi bấm CHẠY.".into()));
         } else {
-            log.push(format!("[OK] Thư mục xuất: {output_dir}"));
+            log.push(LogEntry::Line(format!("[OK] Thư mục xuất: {output_dir}")));
         }
         let dont_ask = license::get_setting("locale_dont_ask")
             .and_then(|v| v.as_bool())
@@ -544,6 +686,8 @@ impl Default for App {
             folders: Vec::new(),
             output_dir,
             log,
+            log_focused: false,
+            log_selected_all: false,
             running: false,
             rx: None,
             done_rx: None,
@@ -561,10 +705,52 @@ impl Default for App {
 
 impl App {
     fn push_log(&mut self, line: String) {
-        self.log.push(classify(&line));
+        self.log.push(LogEntry::Line(classify(&line)));
+        self.trim_log();
+    }
+
+    fn push_result(&mut self, block: ResultBlock) {
+        self.log.push(LogEntry::Result(block));
+        self.trim_log();
+    }
+
+    fn trim_log(&mut self) {
         if self.log.len() > 800 {
             self.log.drain(..self.log.len() - 800);
         }
+    }
+
+    fn log_plain(&self) -> String {
+        self.log.iter().map(|e| e.plain()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn refresh_queue(&mut self) {
+        if self.running { return; }
+        if self.folders.is_empty() {
+            self.push_log("[!!] Hàng đợi trống, chưa có thư mục nào để làm mới.".into());
+            return;
+        }
+        let mut missing = 0usize;
+        for item in &mut self.folders {
+            item.status = ItemStatus::Waiting;
+            item.out_dir = None;
+            item.out_file = None;
+            if !Path::new(&item.path).is_dir() { missing += 1; }
+        }
+        let total = self.folders.len();
+        if missing == 0 {
+            self.push_log(format!("[OK] Làm mới: {total} thư mục trong hàng đợi, tất cả còn tồn tại, trạng thái về chờ chạy."));
+        } else {
+            self.push_log(format!("[!!] Làm mới: {total} thư mục trong hàng đợi, {missing} thư mục không còn tồn tại."));
+        }
+    }
+
+    fn clear_all(&mut self) {
+        if self.running { return; }
+        self.folders.clear();
+        self.log.clear();
+        self.log_selected_all = false;
+        self.push_log("[OK] Đã xóa hàng đợi và log.".into());
     }
 
     fn choose_folders(&mut self) {
@@ -577,8 +763,8 @@ impl App {
             let mut added = 0usize;
             for d in dirs {
                 let path = d.to_string_lossy().into_owned();
-                if !self.folders.contains(&path) {
-                    self.folders.push(path.clone());
+                if !self.folders.iter().any(|f| f.path == path) {
+                    self.folders.push(QueueItem::new(path.clone()));
                     added += 1;
                     self.push_log(format!("[OK] Đã chọn: {path}"));
                 }
@@ -604,7 +790,7 @@ impl App {
     }
 
     fn copy_log(&mut self, ctx: &egui::Context) {
-        ctx.copy_text(self.log.join("\n"));
+        ctx.copy_text(self.log_plain());
         self.push_log("[OK] Đã sao chép toàn bộ log.".into());
     }
 
@@ -632,9 +818,14 @@ impl App {
                 return;
             }
         }
-        let paths = self.folders.clone();
+        for item in &mut self.folders {
+            item.status = ItemStatus::Waiting;
+            item.out_dir = None;
+            item.out_file = None;
+        }
+        let paths: Vec<String> = self.folders.iter().map(|f| f.path.clone()).collect();
         let out_root = PathBuf::from(&self.output_dir);
-        let (tx, rx) = channel::<String>();
+        let (tx, rx) = channel::<GuiMsg>();
         let (dtx, drx) = channel::<i32>();
         self.rx = Some(rx);
         self.done_rx = Some(drx);
@@ -644,72 +835,88 @@ impl App {
             // không dừng cả hàng đợi. Demo đếm từng lượt thành công
             // (recover_one tự chặn khi hết lượt).
             let total = paths.len();
-            let _ = tx.send(format!("[OK] Hàng đợi {total} thư mục, chạy lần lượt."));
+            let line = |tx: &Sender<GuiMsg>, l: String| { let _ = tx.send(GuiMsg::Line(l)); };
+            line(&tx, format!("[OK] Hàng đợi {total} thư mục, chạy lần lượt."));
             let mut reserved = Vec::new();
             let mut code = 0;
             let mut ok_count = 0usize;
             let mut fail_count = 0usize;
             for (idx, path) in paths.iter().enumerate() {
-                let _ = tx.send(format!("[OK] [{}/{}] {}", idx + 1, total, path));
+                let _ = tx.send(GuiMsg::ItemStart(idx));
+                line(&tx, format!("[OK] [{}/{}] {}", idx + 1, total, path));
                 // Quét tự động trước khi chạy, báo trong log.
+                let scan_info = std::sync::Arc::new(std::sync::Mutex::new((None::<u64>, None::<u64>)));
                 let (scan_tx, scan_rx) = channel::<String>();
                 let tx2 = tx.clone();
+                let info2 = scan_info.clone();
                 let fwd = std::thread::spawn(move || {
-                    for line in scan_rx {
-                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                    for l in scan_rx {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&l) {
                             let get = |k: &str| match &v[k] {
                                 serde_json::Value::Null => "—".into(),
                                 o => o.to_string().trim_matches('"').to_string(),
                             };
-                            let _ = tx2.send(format!(
+                            if let Ok(mut g) = info2.lock() {
+                                *g = (v["windows"].as_u64(), v["controls"].as_u64());
+                            }
+                            let _ = tx2.send(GuiMsg::Line(format!(
                                 "[OK] Quét: {} · {} object · {} cửa sổ · {} control · {} biến",
-                                get("mode_vi"),
-                                get("objects"),
-                                get("windows"),
-                                get("controls"),
-                                get("variables")
-                            ));
-                            // Mode full giữ nguyên project gốc: không hiện losses runtime.
+                                get("mode_vi"), get("objects"), get("windows"),
+                                get("controls"), get("variables")
+                            )));
                             if v["mode"] != "full" {
-                            if let Some(losses) = v["losses"].as_array() {
-                                for loss in losses.iter().filter_map(|x| x.as_str()) {
-                                    let _ = tx2.send(format!("[!!] {loss}"));
+                                if let Some(losses) = v["losses"].as_array() {
+                                    for loss in losses.iter().filter_map(|x| x.as_str()) {
+                                        let _ = tx2.send(GuiMsg::Line(format!("[!!] {loss}")));
+                                    }
                                 }
                             }
-                            }
                         } else {
-                            let _ = tx2.send(line);
+                            let _ = tx2.send(GuiMsg::Line(l));
                         }
                     }
                 });
                 let scan_code = run_core(&["scan".into(), path.clone()], &scan_tx);
                 drop(scan_tx);
                 let _ = fwd.join();
+                let (windows, controls) = scan_info.lock().map(|g| *g).unwrap_or((None, None));
                 if scan_code != 0 {
                     code = scan_code;
                     fail_count += 1;
-                    let _ = tx.send(format!(
-                        "[XX] [{}/{}] Thất bại khi quét, chuyển thư mục tiếp theo.",
-                        idx + 1, total
-                    ));
+                    line(&tx, format!("[XX] [{}/{}] Thất bại khi quét, chuyển thư mục tiếp theo.", idx + 1, total));
+                    let _ = tx.send(GuiMsg::ItemDone(idx, ResultBlock {
+                        success: false, out_dir: out_root.clone(), out_file: None,
+                        size_bytes: None, windows, controls,
+                    }));
                     continue;
                 }
-                // Placeholder bảng thiếu component: TẮT nội bộ.
-                // Mật khẩu project: tự phát hiện + gỡ, báo trong log.
-                let c = recover_one(path, &out_root, &mut reserved, &tx, false, true);
+                // Core chạy qua channel String riêng, chuyển tiếp thành GuiMsg.
+                let (core_tx, core_rx) = channel::<String>();
+                let tx3 = tx.clone();
+                let fwd2 = std::thread::spawn(move || {
+                    for l in core_rx { let _ = tx3.send(GuiMsg::Line(l)); }
+                });
+                let (c, out_dir) = recover_one(path, &out_root, &mut reserved, &core_tx, false, true);
+                drop(core_tx);
+                let _ = fwd2.join();
+                let out_file = out_dir.join("recovered.mcp");
+                let (success, file_opt, size) = if c == 0 && out_file.exists() {
+                    let sz = std::fs::metadata(&out_file).map(|m| m.len()).ok();
+                    (true, Some(out_file), sz)
+                } else { (false, None, None) };
                 if c != 0 {
                     code = c;
                     fail_count += 1;
-                    let _ = tx.send(format!(
-                        "[XX] [{}/{}] Thất bại (mã {c}), chuyển thư mục tiếp theo.",
-                        idx + 1, total
-                    ));
+                    line(&tx, format!("[XX] [{}/{}] Thất bại (mã {c}), chuyển thư mục tiếp theo.", idx + 1, total));
                 } else {
                     ok_count += 1;
-                    let _ = tx.send(format!("[OK] [{}/{}] Xong.", idx + 1, total));
+                    line(&tx, format!("[OK] [{}/{}] Xong.", idx + 1, total));
                 }
+                let _ = tx.send(GuiMsg::ItemDone(idx, ResultBlock {
+                    success, out_dir, out_file: file_opt, size_bytes: size, windows, controls,
+                }));
             }
-            let _ = tx.send(format!(
+            line(&tx, format!(
                 "[{}] Tổng kết hàng đợi: {ok_count}/{total} thành công, {fail_count} thất bại.",
                 if fail_count == 0 { "OK" } else { "!!" }
             ));
@@ -721,9 +928,13 @@ impl App {
         if self.running {
             return;
         }
-        let (tx, rx) = channel::<String>();
+        let (tx, rx) = channel::<GuiMsg>();
         self.rx = Some(rx);
-        std::thread::spawn(move || update::check_and_update(tx));
+        let (utx, urx) = channel::<String>();
+        std::thread::spawn(move || {
+            for l in urx { let _ = tx.send(GuiMsg::Line(l)); }
+        });
+        std::thread::spawn(move || update::check_and_update(utx));
     }
 
     fn open_guide(&mut self) {
@@ -750,12 +961,27 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        let lines: Vec<String> = match &self.rx {
+        let msgs: Vec<GuiMsg> = match &self.rx {
             Some(rx) => std::iter::from_fn(|| rx.try_recv().ok()).collect(),
             None => Vec::new(),
         };
-        for line in lines {
-            self.push_log(line);
+        for msg in msgs {
+            match msg {
+                GuiMsg::Line(line) => self.push_log(line),
+                GuiMsg::ItemStart(idx) => {
+                    if let Some(item) = self.folders.get_mut(idx) {
+                        item.status = ItemStatus::Running;
+                    }
+                }
+                GuiMsg::ItemDone(idx, block) => {
+                    if let Some(item) = self.folders.get_mut(idx) {
+                        item.status = if block.success { ItemStatus::Done } else { ItemStatus::Failed };
+                        item.out_dir = Some(block.out_dir.clone());
+                        item.out_file = block.out_file.clone();
+                    }
+                    self.push_result(block);
+                }
+            }
         }
         if let Some(drx) = &self.done_rx {
             if let Ok(code) = drx.try_recv() {
@@ -790,6 +1016,23 @@ impl App {
         if self.modal != Modal::None {
             return;
         }
+        // Log: bấm vào log rồi Ctrl+A chọn hết, Ctrl+C sao chép text thuần.
+        let typing_now = ctx.memory(|m| m.focused().is_some());
+        if self.log_focused && !typing_now {
+            let (ctrl_a, copy) = ctx.input(|i| (
+                i.modifiers.ctrl && i.key_pressed(egui::Key::A),
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            ));
+            if ctrl_a {
+                self.log_selected_all = true;
+                return;
+            }
+            if copy && self.log_selected_all {
+                ctx.copy_text(self.log_plain());
+                self.log_selected_all = false;
+                return;
+            }
+        }
         // Không kích hoạt phím tắt khi đang gõ key.
         let typing = ctx.memory(|m| m.focused().is_some());
         if kb.pressed(ctx, &kb.menu_file) {
@@ -806,8 +1049,15 @@ impl App {
             self.spawn_run();
         } else if !typing && kb.pressed(ctx, &kb.copy_log) {
             self.copy_log(ctx);
+        } else if !typing && kb.pressed(ctx, &kb.refresh) {
+            self.menu = Menu::None;
+            self.refresh_queue();
+        } else if !typing && kb.pressed(ctx, &kb.clear_all) {
+            self.menu = Menu::None;
+            self.clear_all();
         } else if !typing && kb.pressed(ctx, &kb.clear_log) {
             self.log.clear();
+            self.log_selected_all = false;
         } else if !typing && kb.pressed(ctx, &kb.open_output) {
             self.open_output();
         }
@@ -859,17 +1109,49 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(BG).inner_margin(Margin::same(12.0)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 8.0) / 2.0;
-                    if folder_button(ui, w, !self.running).clicked() {
-                        self.choose_folders();
-                    }
-                    if run_button(ui, w, !self.running).clicked() {
-                        self.spawn_run();
-                    }
+                ui.horizontal_top(|ui| {
+                    // Cột trái: nút thao tác + thư mục xuất + số hàng đợi.
+                    ui.vertical(|ui| {
+                        ui.set_width(168.0);
+                        if folder_button(ui, 168.0, !self.running).clicked() {
+                            self.choose_folders();
+                        }
+                        ui.add_space(6.0);
+                        if run_button(ui, 168.0, !self.running).clicked() {
+                            self.spawn_run();
+                        }
+                        ui.add_space(6.0);
+                        if side_button(ui, 168.0, "↻  Làm mới", !self.running).clicked() {
+                            self.refresh_queue();
+                        }
+                        ui.add_space(6.0);
+                        if side_button(ui, 168.0, "✕  Clear", !self.running).clicked() {
+                            self.clear_all();
+                        }
+                        ui.add_space(12.0);
+                        ui.label(txt("Thư mục xuất:", 11.5, MUTED));
+                        let out_label = if self.output_dir.is_empty() {
+                            "chưa chọn".to_string()
+                        } else {
+                            shorten_path(&self.output_dir, 34)
+                        };
+                        ui.label(txt(out_label, 11.5, PATH_BLUE))
+                            .on_hover_text(self.output_dir.clone());
+                        ui.add_space(6.0);
+                        ui.label(txt(
+                            format!("Hàng đợi: {} thư mục", self.folders.len()),
+                            11.5, MUTED,
+                        ));
+                    });
+                    ui.add_space(4.0);
+                    ui.separator();
+                    // Bên phải: hàng đợi trên, log màu dưới.
+                    ui.vertical(|ui| {
+                        self.queue_view(ui);
+                        ui.add_space(8.0);
+                        self.log_view(ui);
+                    });
                 });
-                ui.add_space(10.0);
-                self.log_view(ui);
             });
 
         self.menu_dropdown(ctx);
@@ -1014,12 +1296,31 @@ impl App {
                                 }
                                 if self.menu_item(
                                     ui,
+                                    "Làm mới hàng đợi",
+                                    &keybindings::KeyBindings::label(&kb.refresh),
+                                    !self.running,
+                                ) {
+                                    close = true;
+                                    self.refresh_queue();
+                                }
+                                if self.menu_item(
+                                    ui,
+                                    "Clear (xóa hàng đợi + log)",
+                                    &keybindings::KeyBindings::label(&kb.clear_all),
+                                    !self.running,
+                                ) {
+                                    close = true;
+                                    self.clear_all();
+                                }
+                                if self.menu_item(
+                                    ui,
                                     "Xóa log",
                                     &keybindings::KeyBindings::label(&kb.clear_log),
                                     true,
                                 ) {
                                     close = true;
                                     self.log.clear();
+                                    self.log_selected_all = false;
                                 }
                                 ui.separator();
                                 if self.menu_item(ui, "Thoát", "", true) {
@@ -1112,40 +1413,158 @@ impl App {
         }
     }
 
+    fn queue_view(&mut self, ui: &mut egui::Ui) {
+        if self.folders.is_empty() {
+            egui::Frame::none()
+                .fill(PANEL)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .rounding(Rounding::ZERO)
+                .inner_margin(Margin::symmetric(10.0, 8.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(txt("Hàng đợi trống — bấm Chọn thư mục (chọn nhiều bằng Ctrl/Shift).", 12.5, MUTED));
+                });
+            return;
+        }
+        let rows = self.folders.len().min(4);
+        egui::ScrollArea::vertical()
+            .id_salt("queue_scroll")
+            .max_height(rows as f32 * 34.0 + 8.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for item in &self.folders {
+                    egui::Frame::none()
+                        .fill(PANEL)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .rounding(Rounding::ZERO)
+                        .inner_margin(Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(txt_b(item.name(), 12.5, TEXT))
+                                    .on_hover_text(item.path.clone());
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    match item.status {
+                                        ItemStatus::Waiting => { ui.label(txt("chờ chạy", 12.0, MUTED)); }
+                                        ItemStatus::Running => { ui.label(txt("đang chạy…", 12.0, AMBER)); }
+                                        ItemStatus::Done => {
+                                            if let Some(f) = &item.out_file {
+                                                ui.label(txt(shorten_path(&f.to_string_lossy(), 52), 11.5, PATH_BLUE))
+                                                    .on_hover_text(f.to_string_lossy().into_owned());
+                                            }
+                                            ui.label(txt("✓ xong", 12.0, GREEN));
+                                        }
+                                        ItemStatus::Failed => { ui.label(txt("✕ lỗi", 12.0, RED)); }
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+    }
+
     fn log_view(&mut self, ui: &mut egui::Ui) {
-        // Log là một khối text chọn được toàn bộ: bấm vào log rồi
-        // Ctrl+A chọn hết, Ctrl+C sao chép (hoặc Tệp > Sao chép log).
-        // Nội dung chỉ đọc: sửa tay bị bỏ qua, log thật ở self.log.
+        // Log màu từng dòng; bấm vào log rồi Ctrl+A chọn hết (nền
+        // hổ phách đậm), Ctrl+C sao chép text thuần toàn bộ.
+        // Khối KẾT QUẢ có nút mở thư mục / mở file .MCP.
         let height = ui.available_height();
-        egui::Frame::none()
+        let mut open_dir: Option<PathBuf> = None;
+        let mut open_mcp: Option<PathBuf> = None;
+        let frame_resp = egui::Frame::none()
             .fill(LOG_BG)
-            .stroke(Stroke::new(1.0_f32, BORDER))
+            .stroke(Stroke::new(1.0_f32, if self.log_focused { AMBER } else { BORDER }))
             .rounding(Rounding::ZERO)
             .inner_margin(Margin::same(10.0))
             .show(ui, |ui| {
                 ui.set_min_height((height - 20.0).max(80.0));
-                let mut text = self.log.join("\n");
-                if self.running {
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str("Đang chạy…");
-                }
+                ui.set_min_width(ui.available_width());
                 egui::ScrollArea::vertical()
+                    .id_salt("log_scroll")
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut text)
-                                .id(egui::Id::new("log_text"))
-                                .font(FontId::new(12.0, FontFamily::Monospace))
-                                .text_color(MUTED)
-                                .frame(false)
-                                .desired_width(ui.available_width())
-                                .desired_rows(24),
-                        );
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for entry in &self.log {
+                            match entry {
+                                LogEntry::Line(line) => {
+                                    let job = log_layout(line);
+                                    let label = egui::Label::new(job).wrap();
+                                    if self.log_selected_all {
+                                        egui::Frame::none().fill(SELECT_BG).show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.add(label);
+                                        });
+                                    } else {
+                                        ui.add(label);
+                                    }
+                                }
+                                LogEntry::Result(r) => {
+                                    let sep = "=".repeat(64);
+                                    let mono = |t: String, c: Color32| {
+                                        RichText::new(t).font(FontId::new(12.0, FontFamily::Monospace)).color(c)
+                                    };
+                                    ui.label(mono(sep.clone(), AMBER));
+                                    ui.label(mono(
+                                        format!("KẾT QUẢ: {}", if r.success { "THÀNH CÔNG" } else { "THẤT BẠI" }),
+                                        if r.success { GREEN } else { RED },
+                                    ));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.label(mono("Thư mục xuất:".into(), TEXT));
+                                        ui.label(mono(r.out_dir.to_string_lossy().into_owned(), PATH_BLUE));
+                                    });
+                                    match &r.out_file {
+                                        Some(f) => {
+                                            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                            let mut meta = Vec::new();
+                                            if let Some(b) = r.size_bytes {
+                                                meta.push(format!("{:.2} MB", b as f64 / 1_048_576.0).replace('.', ","));
+                                            }
+                                            if let Some(w) = r.windows { meta.push(format!("{w} cửa sổ")); }
+                                            if let Some(c) = r.controls { meta.push(format!("{c} control")); }
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                ui.label(mono("File xuất:".into(), TEXT));
+                                                ui.label(mono(name, PATH_BLUE));
+                                                if !meta.is_empty() {
+                                                    ui.label(mono(format!("({})", meta.join(" · ")), MUTED));
+                                                }
+                                            });
+                                        }
+                                        None => { ui.label(mono("File xuất: không có".into(), MUTED)); }
+                                    }
+                                    ui.horizontal(|ui| {
+                                        let btn = |ui: &mut egui::Ui, label: &str| {
+                                            ui.add(egui::Button::new(txt(label, 12.0, AMBER))
+                                                .fill(Color32::TRANSPARENT)
+                                                .stroke(Stroke::new(1.0_f32, AMBER))
+                                                .rounding(Rounding::ZERO)).clicked()
+                                        };
+                                        if btn(ui, "Mở thư mục kết quả") {
+                                            open_dir = Some(r.out_dir.clone());
+                                        }
+                                        if let Some(f) = &r.out_file {
+                                            if btn(ui, "Mở file .MCP") {
+                                                open_mcp = Some(f.clone());
+                                            }
+                                        }
+                                    });
+                                    ui.label(mono(sep, AMBER));
+                                }
+                            }
+                        }
+                        if self.running {
+                            ui.label(txt("Đang chạy…", 12.0, MUTED));
+                        }
                     });
             });
+        if frame_resp.response.interact(egui::Sense::click()).clicked() {
+            self.log_focused = true;
+            ui.ctx().memory_mut(|m| m.surrender_focus(egui::Id::NULL));
+        }
+        if let Some(d) = open_dir { open_folder(&d); }
+        if let Some(f) = open_mcp { open_file(&f); }
     }
 
     fn modal_view(&mut self, ctx: &egui::Context) {
@@ -1254,6 +1673,16 @@ impl App {
                 }
             });
     }
+}
+
+/// Nút cột trái (Làm mới / Clear).
+fn side_button(ui: &mut egui::Ui, width: f32, label: &str, enabled: bool) -> egui::Response {
+    let btn = egui::Button::new(txt(label, 13.0, if enabled { TEXT } else { MUTED }))
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .rounding(Rounding::ZERO)
+        .min_size(Vec2::new(width, 36.0));
+    ui.add_enabled(enabled, btn)
 }
 
 /// Nút Chọn thư mục với icon thư mục vàng vẽ tay (hình học).
@@ -1536,8 +1965,8 @@ fn main() {
     write_log("Mo giao dien (glow/OpenGL)");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 560.0])
-            .with_min_inner_size([640.0, 440.0])
+            .with_inner_size([920.0, 620.0])
+            .with_min_inner_size([760.0, 500.0])
             .with_title("MCGS Recovery Tool"),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
@@ -1553,5 +1982,47 @@ fn main() {
             show_error_box(&msg);
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+
+    #[test]
+    fn shorten_keeps_head_tail() {
+        assert_eq!(shorten_path("E:\\a\\b", 34), "E:\\a\\b");
+        let long = "E:\\keo quy\\Customer_Tool\\DT\\yeu cau tao tool\\upload";
+        let short = shorten_path(long, 34);
+        assert!(short.chars().count() <= 34);
+        assert!(short.contains('…'));
+        assert!(short.ends_with("upload"));
+    }
+
+    #[test]
+    fn result_plain_text() {
+        let r = ResultBlock {
+            success: true,
+            out_dir: PathBuf::from("E:\\out\\khong upload"),
+            out_file: Some(PathBuf::from("E:\\out\\khong upload\\recovered.mcp")),
+            size_bytes: Some(4_792_320),
+            windows: Some(41),
+            controls: Some(2312),
+        };
+        let plain = LogEntry::Result(r).plain();
+        assert!(plain.contains("KẾT QUẢ: THÀNH CÔNG"));
+        assert!(plain.contains("recovered.mcp (4,57 MB · 41 cửa sổ · 2312 control)"));
+        assert!(plain.starts_with("===="));
+    }
+
+    #[test]
+    fn log_layout_colors() {
+        let job = log_layout("[OK] Đã chọn: E:\\keo quy\\upload");
+        assert_eq!(job.sections[0].format.color, GREEN);
+        assert!(job.sections.iter().any(|sec| sec.format.color == PATH_BLUE));
+        let job = log_layout("[XX] Thất bại");
+        assert_eq!(job.sections[0].format.color, RED);
+        let job = log_layout("[!!] Cảnh báo");
+        assert_eq!(job.sections[0].format.color, YELLOW);
     }
 }
