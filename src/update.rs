@@ -7,7 +7,7 @@
 //! Linux dùng curl. Mất mạng -> log cảnh báo, tool chạy tiếp bình thường.
 
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 
@@ -142,6 +142,68 @@ fn sha256_file(path: &PathBuf) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
+
+/// Tên file rác cạnh exe sau cập nhật: bản cũ đã rename + bản mới tải tạm.
+fn leftover_paths(exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else { return Vec::new() };
+    ["MCGS-Recovery-Tool.old.exe", "MCGS-Recovery-Tool.new.exe"]
+        .iter()
+        .map(|n| dir.join(n))
+        .filter(|p| p != exe)
+        .collect()
+}
+
+/// Hẹn Windows xóa file lúc khởi động lại máy (MoveFileEx
+/// MOVEFILE_DELAY_UNTIL_REBOOT) khi file còn bị khóa không xóa ngay được.
+/// Cần quyền ghi registry PendingFileRenameOperations; không có quyền
+/// thì bỏ qua, lần mở tool sau sẽ thử xóa lại.
+#[cfg(target_os = "windows")]
+fn schedule_delete_on_reboot(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new_name: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x4;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+}
+
+/// Dọn .old.exe/.new.exe cạnh exe. Gọi lúc khởi động: bản mới vừa được
+/// bản cũ spawn nên bản cũ có thể chưa thoát, file còn khóa -> xóa
+/// một lần ngay sẽ thất bại (đây là lỗi v1.1.4 để lại .old.exe).
+/// Thử lại trong thread nền ~15 giây; vẫn không được thì hẹn xóa lúc
+/// reboot (Windows) và lần mở tool sau tự thử lại.
+pub fn cleanup_leftovers() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let leftovers = leftover_paths(&exe);
+    if leftovers.iter().all(|p| !p.exists()) {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..30 {
+            let mut remaining = false;
+            for p in &leftovers {
+                if p.exists() && std::fs::remove_file(p).is_err() {
+                    remaining = true;
+                }
+            }
+            if !remaining {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        #[cfg(target_os = "windows")]
+        for p in &leftovers {
+            if p.exists() {
+                schedule_delete_on_reboot(p);
+            }
+        }
+    });
+}
+
 /// Chạy trong thread nền, log qua channel. Nếu cập nhật thành công:
 /// khởi động exe mới rồi thoát tiến trình hiện tại.
 pub fn check_and_update(tx: Sender<String>) {
@@ -244,6 +306,18 @@ mod tests {
         assert_eq!(m.sha256, "abcdef");
         assert!(parse_manifest(r#"{"version":"1.2.0"}"#).is_err());
         assert!(parse_manifest("not json").is_err());
+    }
+
+    #[test]
+    fn leftovers_beside_exe_not_self() {
+        let exe = Path::new("/tmp/tool/MCGS-Recovery-Tool.exe");
+        let left = leftover_paths(exe);
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().all(|p| p != exe));
+        assert!(left[0].ends_with("MCGS-Recovery-Tool.old.exe"));
+        // Đang chạy chính file .old.exe thì không tự xóa mình.
+        let old = Path::new("/tmp/tool/MCGS-Recovery-Tool.old.exe");
+        assert!(leftover_paths(old).iter().all(|p| p != old));
     }
 
     #[test]

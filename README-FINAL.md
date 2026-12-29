@@ -1,4 +1,4 @@
-# MCGS Recovery Tool — bản final (v1.1.4)
+# MCGS Recovery Tool — bản final (v1.1.5)
 
 ## Build 1 file exe cho khách (trên Windows của Amelia)
 1. Giải nén gói, bấm đúp `BUILD-EXE.bat` (máy build cần Rust từ rustup.rs + JDK 17+ để biên dịch assembler; lần đầu cần mạng tải crate + runtime ~60MB, cache trong `runtime-cache\`).
@@ -9,7 +9,7 @@
    Cả ba nhúng vào 1 exe duy nhất.
 3. Gửi khách duy nhất `dist\khach\MCGS-Recovery-Tool.exe` (dự kiến ~70-85MB).
 4. Giữ riêng `dist\admin\` (keygen + khóa riêng). **Tuyệt đối không gửi khách, không commit công khai.**
-5. Máy khách **không cần cài Python/JDK, không cần PATH**. Lần đầu chạy exe tự giải nén runtime ra `C:\mcgs-recovery-runtime-1.1.4-<hash>` (thư mục ASCII an toàn, ~180MB), các lần sau dùng lại. Subprocess chạy ngầm, không bật terminal.
+5. Máy khách **không cần cài Python/JDK, không cần PATH**. Lần đầu chạy exe tự giải nén runtime ra `C:\mcgs-recovery-runtime-1.1.5-<hash>` (thư mục ASCII an toàn, ~180MB), các lần sau dùng lại. Subprocess chạy ngầm, không bật terminal.
 
 Không dùng exe cross-compile mingw từ Linux (từng crash 0xC0000005); build native trên Windows là đường đã chạy được.
 
@@ -32,7 +32,7 @@ Sửa phím trong `%APPDATA%\MCGSRecovery\keybindings.json` (tool tự tạo fil
 - Lưu ý: demo counter lưu local nên người rành kỹ thuật có thể xóa file state để reset; đây là rào demo, không phải DRM tuyệt đối.
 
 ## Dùng
-Giao diện v1.1.4 (mockup C): cột trái Chọn thư mục / CHẠY / Làm mới (Ctrl+R, quét lại hàng đợi, trạng thái về chờ) / Clear (Ctrl+Shift+Delete, xóa hàng đợi + log), dưới hiện thư mục xuất + số thư mục hàng đợi. Bên phải trên là danh sách hàng đợi từng dòng (chờ/đang chạy/xong kèm đường dẫn recovered.mcp/lỗi), dưới là log màu ([OK] xanh, [!!] vàng, [XX] đỏ, đường dẫn xanh dương). Chọn nhiều thư mục cùng lúc bằng Ctrl/Shift → CHẠY xử lý lần lượt, một thư mục lỗi không dừng hàng đợi. Mỗi thư mục xong, log thêm khối ===== KẾT QUẢ (thư mục xuất, file recovered.mcp kèm MB/cửa sổ/control) với nút Mở thư mục kết quả + Mở file .MCP. Log bấm vào rồi Ctrl+A chọn hết, Ctrl+C sao chép text thuần. Thư mục xuất chọn một lần trong menu Tệp(F) rồi tool nhớ.
+Giao diện v1.1.5 (mockup C từ v1.1.4): cột trái Chọn thư mục / CHẠY / Làm mới (Ctrl+R, quét lại hàng đợi, trạng thái về chờ) / Clear (Ctrl+Shift+Delete, xóa hàng đợi + log), dưới hiện thư mục xuất + số thư mục hàng đợi. Bên phải trên là danh sách hàng đợi từng dòng (chờ/đang chạy/xong kèm đường dẫn recovered.mcp/lỗi), dưới là log màu ([OK] xanh, [!!] vàng, [XX] đỏ, đường dẫn xanh dương). Chọn nhiều thư mục cùng lúc bằng Ctrl/Shift → CHẠY xử lý lần lượt, một thư mục lỗi không dừng hàng đợi. Mỗi thư mục xong, log thêm khối ===== KẾT QUẢ (thư mục xuất, file recovered.mcp kèm MB/cửa sổ/control) với nút Mở thư mục kết quả + Mở file .MCP. Log bấm vào rồi Ctrl+A chọn hết, Ctrl+C sao chép text thuần. Thư mục xuất chọn một lần trong menu Tệp(F) rồi tool nhớ.
 Mỗi backup ra thư mục riêng theo tên (trùng tên tự thêm hậu tố), bên trong `recovered.mcp` + `bao-cao-khoi-phuc.md`.
 CLI vẫn còn: `scan`, `recover [--replace-plugins] [--reset-project-password]`, `batch`, `machine-id`, `activate <KEY>`, `check-components`, `license-status`.
 
@@ -86,3 +86,5 @@ Tool tự phát hiện và gỡ khi CHẠY (CLI: `--reset-project-password`), ch
 **Fix v1.1.3 (2026-12-29, log thật v1.1.2 trên Windows):** nguyên nhân Java exit 1 cuối cùng đã lộ: file lắp xong đủ bảng (recovered-staged.mcp 4.792.320B) rồi bước verify sập `NoClassDefFoundError: McgsJetAssembler$1` — `build.rs` chỉ đóng `McgsJetAssembler.class` vào core.pack, bỏ class nội bộ tổng hợp `McgsJetAssembler$1.class` mà javac sinh cho switch trên enum `DataType` trong `unmapType`. Nay: build.rs đóng TOÀN BỘ `runtime/classes/*.class` và panic rõ ràng nếu class tham chiếu `$...` mà thiếu file; BUILD-EXE.ps1 xóa class cũ trước khi biên dịch, kiểm tra có `$*.class` mới build tiếp; core Python + GUI chỉ nhận thư mục classes đủ cả class chính lẫn `$*.class`. Kiểm chứng: tái hiện đúng lỗi khi chỉ có class chính, đủ class thì dumpfull qua; pipeline khong-upload VERIFY OK 4.792.320B, upload byte-identical 5.672.960B; giả lập thiếu `$1` lúc build thì cargo fail với thông điệp rõ; cargo test 10/10, check windows-gnu pass. Amelia build lại exe bằng BUILD-EXE.bat, chạy lại khong upload + upload trên Windows xác nhận.
 
 **UI v1.1.4 (2026-12-29, Amelia chốt mockup C sửa):** cột trái Chọn thư mục/CHẠY/Làm mới/Clear + thư mục xuất + số hàng đợi; phải trên danh sách hàng đợi trạng thái từng thư mục, phải dưới log màu phân biệt [OK]/[!!]/[XX]/đường dẫn, khối KẾT QUẢ sau mỗi thư mục với nút Mở thư mục kết quả + Mở file .MCP; Ctrl+A/Ctrl+C copy log text thuần; phím mới refresh Ctrl+R, clear_all Ctrl+Shift+Delete. Hành vi cũ giữ nguyên (hàng đợi lần lượt, demo 3, key, component tự cài, locale modal, cập nhật). Kiểm chứng: cargo check Linux + windows-gnu pass, cargo test 13/13, core batch upload + khong-upload 2/2 (upload byte-identical 5.672.960B, khong-upload VERIFY OK 4.792.320B). Chưa tag phát hành; chờ secret RELEASES_TOKEN xong mới tag v1.1.4 cho CI tự build + Release.
+
+**Fix v1.1.5 (2026-12-29, Amelia test v1.1.4 trên Windows: CI build + cập nhật + kích hoạt chạy, hàng đợi 3/4, tpcbackup lỗi đúng):** (1) Cập nhật để lại `MCGS-Recovery-Tool.old.exe` cạnh exe mới — bản mới xóa một lần ngay lúc khởi động khi bản cũ chưa thoát, file còn khóa nên thất bại im lặng. Nay `update::cleanup_leftovers()` thử lại trong thread nền ~15 giây cho cả `.old.exe` + `.new.exe` (không tự xóa chính mình), vẫn không được thì hẹn xóa lúc reboot qua MoveFileEx MOVEFILE_DELAY_UNTIL_REBOOT và lần mở sau thử lại. (2) Hai nút Mở thư mục kết quả / Mở file .MCP trong khối KẾT QUẢ không bấm được — khung log `interact(Sense::click)` phủ toàn bộ log đăng ký sau nút nên nuốt click, label log selectable cũng tranh hit-test. Nay chỉ đọc vị trí click từ input để set log_focused (Ctrl+A/Ctrl+C giữ nguyên), label log/kết quả selectable(false). Chưa tag; Amelia bấm Run workflow phát hành v1.1.5.

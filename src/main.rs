@@ -1489,7 +1489,7 @@ impl App {
                             match entry {
                                 LogEntry::Line(line) => {
                                     let job = log_layout(line);
-                                    let label = egui::Label::new(job).wrap();
+                                    let label = egui::Label::new(job).wrap().selectable(false);
                                     if self.log_selected_all {
                                         egui::Frame::none().fill(SELECT_BG).show(ui, |ui| {
                                             ui.set_min_width(ui.available_width());
@@ -1504,15 +1504,15 @@ impl App {
                                     let mono = |t: String, c: Color32| {
                                         RichText::new(t).font(FontId::new(12.0, FontFamily::Monospace)).color(c)
                                     };
-                                    ui.label(mono(sep.clone(), AMBER));
-                                    ui.label(mono(
+                                    ui.add(egui::Label::new(mono(sep.clone(), AMBER)).selectable(false));
+                                    ui.add(egui::Label::new(mono(
                                         format!("KẾT QUẢ: {}", if r.success { "THÀNH CÔNG" } else { "THẤT BẠI" }),
                                         if r.success { GREEN } else { RED },
-                                    ));
+                                    )).selectable(false));
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        ui.label(mono("Thư mục xuất:".into(), TEXT));
-                                        ui.label(mono(r.out_dir.to_string_lossy().into_owned(), PATH_BLUE));
+                                        ui.add(egui::Label::new(mono("Thư mục xuất:".into(), TEXT)).selectable(false));
+                                        ui.add(egui::Label::new(mono(r.out_dir.to_string_lossy().into_owned(), PATH_BLUE)).selectable(false));
                                     });
                                     match &r.out_file {
                                         Some(f) => {
@@ -1525,14 +1525,14 @@ impl App {
                                             if let Some(c) = r.controls { meta.push(format!("{c} control")); }
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                                ui.label(mono("File xuất:".into(), TEXT));
-                                                ui.label(mono(name, PATH_BLUE));
+                                                ui.add(egui::Label::new(mono("File xuất:".into(), TEXT)).selectable(false));
+                                                ui.add(egui::Label::new(mono(name, PATH_BLUE)).selectable(false));
                                                 if !meta.is_empty() {
-                                                    ui.label(mono(format!("({})", meta.join(" · ")), MUTED));
+                                                    ui.add(egui::Label::new(mono(format!("({})", meta.join(" · ")), MUTED)).selectable(false));
                                                 }
                                             });
                                         }
-                                        None => { ui.label(mono("File xuất: không có".into(), MUTED)); }
+                                        None => { ui.add(egui::Label::new(mono("File xuất: không có".into(), MUTED)).selectable(false)); }
                                     }
                                     ui.horizontal(|ui| {
                                         let btn = |ui: &mut egui::Ui, label: &str| {
@@ -1550,7 +1550,7 @@ impl App {
                                             }
                                         }
                                     });
-                                    ui.label(mono(sep, AMBER));
+                                    ui.add(egui::Label::new(mono(sep, AMBER)).selectable(false));
                                 }
                             }
                         }
@@ -1559,7 +1559,18 @@ impl App {
                         }
                     });
             });
-        if frame_resp.response.interact(egui::Sense::click()).clicked() {
+        // KHÔNG interact() phủ toàn khung log: widget đăng ký sau
+        // nút Mở sẽ nuốt click của nút (lỗi v1.1.4 nút không bấm
+        // được). Chỉ đọc vị trí click từ input, không đăng ký
+        // widget, để nút trong khối KẾT QUẢ nhận click bình thường.
+        let clicked_in_log = ui.ctx().input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .interact_pos()
+                    .map(|p| frame_resp.response.rect.contains(p))
+                    .unwrap_or(false)
+        });
+        if clicked_in_log {
             self.log_focused = true;
             ui.ctx().memory_mut(|m| m.surrender_focus(egui::Id::NULL));
         }
@@ -1945,12 +1956,9 @@ fn main() {
     ));
     install_panic_hook();
     anti_debug_check();
-    // Dọn bản cũ còn lại sau cập nhật (nếu xóa được).
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let _ = std::fs::remove_file(dir.join("MCGS-Recovery-Tool.old.exe"));
-        }
-    }
+    // Dọn .old.exe/.new.exe còn lại sau cập nhật: thử lại trong
+    // thread nền vì bản cũ có thể chưa thoát, file còn khóa.
+    update::cleanup_leftovers();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a.as_str()) == Some("--selftest") {
         attach_parent_console();
