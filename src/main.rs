@@ -341,12 +341,16 @@ fn cli(args: &[String]) -> i32 {
             let (replace,reset,rest)=parse_replace_flag(&args[1..]);
             let st=license::load_state();
             if rest.len()<2 { eprintln!("Cách dùng: mcgs-recovery-tool batch [--replace-plugins] [--reset-project-password] <thư_mục_xuất_chung> <backup1> [backup2 ...]"); 2 }
-            else if !st.full && (rest.len()-1) as u32 > st.demo_remaining() {
-                eprintln!("[XX] Số backup vượt lượt dùng thử còn lại. Giảm số backup hoặc nhập key full.");
-                3
-            } else {
+            else {
+                let _=st;
                 let out_root=PathBuf::from(&rest[0]); let mut reserved=Vec::new(); let mut code=0;
-                for input in &rest[1..] { let c=recover_one(input,&out_root,&mut reserved,&tx,replace,reset); if c!=0{code=c;} }
+                let total=rest.len()-1; let mut ok=0usize; let mut fail=0usize;
+                for (i,input) in rest[1..].iter().enumerate() {
+                    let _=tx.send(format!("[OK] [{}/{}] {}",i+1,total,input));
+                    let c=recover_one(input,&out_root,&mut reserved,&tx,replace,reset);
+                    if c!=0{code=c;fail+=1;}else{ok+=1;}
+                }
+                let _=tx.send(format!("[{}] Tổng kết hàng đợi: {ok}/{total} thành công, {fail} thất bại.",if fail==0{"OK"}else{"!!"}));
                 code
             }
         }
@@ -559,13 +563,23 @@ impl App {
         if self.running {
             return;
         }
+        // Chọn nhiều thư mục cùng lúc (Ctrl/Shift trong hộp thoại),
+        // CHẠY xử lý lần lượt theo hàng đợi thứ tự đã chọn.
         if let Some(dirs) = rfd::FileDialog::new().pick_folders() {
+            let mut added = 0usize;
             for d in dirs {
                 let path = d.to_string_lossy().into_owned();
                 if !self.folders.contains(&path) {
                     self.folders.push(path.clone());
+                    added += 1;
                     self.push_log(format!("[OK] Đã chọn: {path}"));
                 }
+            }
+            if added > 0 {
+                self.push_log(format!(
+                    "[OK] Hàng đợi: {} thư mục, bấm CHẠY để xử lý lần lượt.",
+                    self.folders.len()
+                ));
             }
         }
     }
@@ -579,6 +593,11 @@ impl App {
             );
             self.push_log(format!("[OK] Thư mục xuất: {}", self.output_dir));
         }
+    }
+
+    fn copy_log(&mut self, ctx: &egui::Context) {
+        ctx.copy_text(self.log.join("\n"));
+        self.push_log("[OK] Đã sao chép toàn bộ log.".into());
     }
 
     fn open_output(&mut self) {
@@ -613,17 +632,17 @@ impl App {
         self.done_rx = Some(drx);
         self.running = true;
         std::thread::spawn(move || {
-            let st = license::load_state();
-            if !st.full && paths.len() as u32 > st.demo_remaining() {
-                let _ = tx.send(
-                    "[XX] Số backup vượt lượt dùng thử còn lại. Giảm số thư mục hoặc nhập key trong menu Kích hoạt(K).".into(),
-                );
-                let _ = dtx.send(3);
-                return;
-            }
+            // Hàng đợi: xử lý lần lượt từng thư mục, một thư mục lỗi
+            // không dừng cả hàng đợi. Demo đếm từng lượt thành công
+            // (recover_one tự chặn khi hết lượt).
+            let total = paths.len();
+            let _ = tx.send(format!("[OK] Hàng đợi {total} thư mục, chạy lần lượt."));
             let mut reserved = Vec::new();
             let mut code = 0;
-            for path in &paths {
+            let mut ok_count = 0usize;
+            let mut fail_count = 0usize;
+            for (idx, path) in paths.iter().enumerate() {
+                let _ = tx.send(format!("[OK] [{}/{}] {}", idx + 1, total, path));
                 // Quét tự động trước khi chạy, báo trong log.
                 let (scan_tx, scan_rx) = channel::<String>();
                 let tx2 = tx.clone();
@@ -660,6 +679,11 @@ impl App {
                 let _ = fwd.join();
                 if scan_code != 0 {
                     code = scan_code;
+                    fail_count += 1;
+                    let _ = tx.send(format!(
+                        "[XX] [{}/{}] Thất bại khi quét, chuyển thư mục tiếp theo.",
+                        idx + 1, total
+                    ));
                     continue;
                 }
                 // Placeholder bảng thiếu component: TẮT nội bộ.
@@ -667,8 +691,20 @@ impl App {
                 let c = recover_one(path, &out_root, &mut reserved, &tx, false, true);
                 if c != 0 {
                     code = c;
+                    fail_count += 1;
+                    let _ = tx.send(format!(
+                        "[XX] [{}/{}] Thất bại (mã {c}), chuyển thư mục tiếp theo.",
+                        idx + 1, total
+                    ));
+                } else {
+                    ok_count += 1;
+                    let _ = tx.send(format!("[OK] [{}/{}] Xong.", idx + 1, total));
                 }
             }
+            let _ = tx.send(format!(
+                "[{}] Tổng kết hàng đợi: {ok_count}/{total} thành công, {fail_count} thất bại.",
+                if fail_count == 0 { "OK" } else { "!!" }
+            ));
             let _ = dtx.send(code);
         });
     }
@@ -760,6 +796,8 @@ impl App {
         } else if !typing && kb.pressed(ctx, &kb.run) {
             self.menu = Menu::None;
             self.spawn_run();
+        } else if !typing && kb.pressed(ctx, &kb.copy_log) {
+            self.copy_log(ctx);
         } else if !typing && kb.pressed(ctx, &kb.clear_log) {
             self.log.clear();
         } else if !typing && kb.pressed(ctx, &kb.open_output) {
@@ -959,6 +997,15 @@ impl App {
                                 }
                                 if self.menu_item(
                                     ui,
+                                    "Sao chép log",
+                                    &keybindings::KeyBindings::label(&kb.copy_log),
+                                    true,
+                                ) {
+                                    close = true;
+                                    self.copy_log(ctx);
+                                }
+                                if self.menu_item(
+                                    ui,
                                     "Xóa log",
                                     &keybindings::KeyBindings::label(&kb.clear_log),
                                     true,
@@ -1058,6 +1105,9 @@ impl App {
     }
 
     fn log_view(&mut self, ui: &mut egui::Ui) {
+        // Log là một khối text chọn được toàn bộ: bấm vào log rồi
+        // Ctrl+A chọn hết, Ctrl+C sao chép (hoặc Tệp > Sao chép log).
+        // Nội dung chỉ đọc: sửa tay bị bỏ qua, log thật ở self.log.
         let height = ui.available_height();
         egui::Frame::none()
             .fill(LOG_BG)
@@ -1066,46 +1116,26 @@ impl App {
             .inner_margin(Margin::same(10.0))
             .show(ui, |ui| {
                 ui.set_min_height((height - 20.0).max(80.0));
+                let mut text = self.log.join("\n");
+                if self.running {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str("Đang chạy…");
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        for line in &self.log {
-                            let (prefix, rest) = if line.len() > 4 {
-                                line.split_at(4)
-                            } else {
-                                (line.as_str(), "")
-                            };
-                            let color = match prefix {
-                                "[OK]" => GREEN,
-                                "[!!]" => AMBER,
-                                "[XX]" => RED,
-                                _ => MUTED,
-                            };
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(
-                                    RichText::new(prefix)
-                                        .font(FontId::new(12.0, FontFamily::Monospace))
-                                        .color(color),
-                                );
-                                ui.label(
-                                    RichText::new(rest.trim_start())
-                                        .font(FontId::new(12.0, FontFamily::Monospace))
-                                        .color(MUTED),
-                                );
-                            });
-                        }
-                        if self.running {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::Spinner::new().size(13.0).color(AMBER));
-                                ui.label(
-                                    RichText::new("Đang chạy…")
-                                        .font(FontId::new(12.0, FontFamily::Monospace))
-                                        .color(MUTED),
-                                );
-                            });
-                        }
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text)
+                                .id(egui::Id::new("log_text"))
+                                .font(FontId::new(12.0, FontFamily::Monospace))
+                                .text_color(MUTED)
+                                .frame(false)
+                                .desired_width(ui.available_width())
+                                .desired_rows(24),
+                        );
                     });
             });
     }

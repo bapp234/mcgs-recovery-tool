@@ -81,7 +81,8 @@ Copy-Item "$($jreRoot.FullName)\*" "$stage\jre" -Recurse -Force
 # Assembler .class KHONG nam trong runtime.zip: build.rs ma hoa no vao
 # core.pack cung loi Python, giai ma vao thu muc tam luc chay.
 New-Item -ItemType Directory -Force 'runtime\classes' | Out-Null
-& $javac --release 17 -encoding UTF-8 -cp 'core\jars\*' -d 'runtime\classes' 'core\McgsJetAssembler.java'
+$jarCp = (Get-ChildItem 'core\jars\*.jar' | ForEach-Object FullName) -join ';'
+& $javac --release 17 -encoding UTF-8 -cp $jarCp -d 'runtime\classes' 'core\McgsJetAssembler.java'
 if ($LASTEXITCODE -ne 0) { Fail 'Bien dich McgsJetAssembler loi' }
 if (Test-Path "$stage\python\LICENSE.txt") { Copy-Item "$stage\python\LICENSE.txt" "$stage\LICENSES\Python-LICENSE.txt" }
 @{

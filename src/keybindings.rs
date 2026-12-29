@@ -97,6 +97,7 @@ pub struct KeyBindings {
     pub menu_activate: Vec<Binding>,
     pub menu_help: Vec<Binding>,
     pub clear_log: Vec<Binding>,
+    pub copy_log: Vec<Binding>,
     pub open_output: Vec<Binding>,
     pub close: Vec<Binding>,
 }
@@ -111,6 +112,7 @@ impl Default for KeyBindings {
             menu_activate: p("Alt+K"),
             menu_help: p("Alt+H"),
             clear_log: p("Ctrl+L"),
+            copy_log: p("Ctrl+Shift+C"),
             open_output: p("Ctrl+E"),
             close: p("Esc"),
         }
@@ -139,6 +141,7 @@ const DEFAULT_JSON: &str = r#"{
   "menu_activate": "Alt+K",
   "menu_help": "Alt+H",
   "clear_log": "Ctrl+L",
+  "copy_log": "Ctrl+Shift+C",
   "open_output": "Ctrl+E",
   "close": "Esc"
 }
@@ -198,6 +201,7 @@ pub fn load() -> (KeyBindings, Option<String>) {
     apply("menu_activate", &mut kb.menu_activate, &mut bad);
     apply("menu_help", &mut kb.menu_help, &mut bad);
     apply("clear_log", &mut kb.clear_log, &mut bad);
+    apply("copy_log", &mut kb.copy_log, &mut bad);
     apply("open_output", &mut kb.open_output, &mut bad);
     apply("close", &mut kb.close, &mut bad);
     let warn = if bad.is_empty() {
@@ -236,6 +240,7 @@ mod tests {
         assert_eq!(KeyBindings::label(&kb.menu_activate), "Alt+K");
         assert_eq!(KeyBindings::label(&kb.menu_help), "Alt+H");
         assert_eq!(KeyBindings::label(&kb.clear_log), "Ctrl+L");
+        assert_eq!(KeyBindings::label(&kb.copy_log), "Ctrl+Shift+C");
         assert_eq!(KeyBindings::label(&kb.open_output), "Ctrl+E");
         assert_eq!(KeyBindings::label(&kb.close), "Esc");
     }

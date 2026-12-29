@@ -114,24 +114,50 @@ def etext(value):
 
 
 def run(cmd, **kw):
+    """Chạy subprocess, stream stdout; lỗi thì hiện stderr thật của
+    tiến trình con (trước đây check=True nuốt stderr của Java, log
+    khách chỉ còn traceback Python, không biết assembler chết vì gì)."""
     print("+", " ".join(str(c) for c in cmd), flush=True)
     kw.setdefault("creationflags", NO_WINDOW)
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     kw.setdefault("env", env)
-    subprocess.run([str(c) for c in cmd], check=True, **kw)
+    proc = subprocess.run([str(c) for c in cmd], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace",
+                          **kw)
+    if proc.stdout:
+        print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n",
+              flush=True)
+    if proc.returncode != 0:
+        for line in (proc.stderr or "").splitlines():
+            if line.strip():
+                print(f"[XX] {line.strip()}", flush=True)
+        raise SystemExit(
+            f"Lệnh thất bại (mã {proc.returncode}): "
+            f"{' '.join(str(c) for c in cmd[:3])}... "
+            "xem thông điệp ở trên")
+    if proc.stderr:
+        print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n",
+              file=sys.stderr, flush=True)
+    return proc
 
 
 def run_capture(cmd):
     """run() variant that echoes and returns stdout (for counting)."""
     print("+", " ".join(str(c) for c in cmd), flush=True)
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-    proc = subprocess.run([str(c) for c in cmd], check=True,
+    proc = subprocess.run([str(c) for c in cmd],
                           capture_output=True, text=True,
                           encoding="utf-8", errors="replace", env=env,
                           creationflags=NO_WINDOW)
     if proc.stdout:
         print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n",
               flush=True)
+    if proc.returncode != 0:
+        for line in (proc.stderr or "").splitlines():
+            if line.strip():
+                print(f"[XX] {line.strip()}", flush=True)
+        raise SystemExit(
+            f"Lệnh thất bại (mã {proc.returncode}), xem thông điệp ở trên")
     if proc.stderr:
         print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n",
               file=sys.stderr, flush=True)
@@ -534,7 +560,18 @@ def main():
     shutil.copy2(DEF_ASSEMBLER_SRC, java_stage / "McgsJetAssembler.java")
     for jar in DEF_JARS.glob("*.jar"):
         shutil.copy2(jar, java_stage / "jars" / jar.name)
-    cp = str(java_stage / "jars" / "*")
+    # Classpath liệt kê tường minh từng jar: wildcard jars\* từng bị
+    # nghi là nguyên nhân Java exit 1 trên Windows đóng gói (stderr bị
+    # nuốt nên không quan sát trực tiếp được); liệt kê rõ thì chắc chắn.
+    sep_cp = ";" if os.name == "nt" else ":"
+    jar_files = sorted((java_stage / "jars").glob("*.jar"))
+    if not jar_files:
+        raise SystemExit(
+            f"Không thấy jar nào trong {java_stage / 'jars'} "
+            "(gói lõi thiếu jars?)")
+    cp = sep_cp.join(str(j) for j in jar_files)
+    print("Jars assembler: " + ", ".join(
+        f"{j.name} ({j.stat().st_size}B)" for j in jar_files), flush=True)
     # Assembler biên dịch sẵn lúc build exe (khách chỉ cần JRE, không JDK).
     prebuilt = os.environ.get("MCGS_ASSEMBLER_CLASSES")
     if prebuilt and (Path(prebuilt) / "McgsJetAssembler.class").exists():
@@ -543,8 +580,11 @@ def main():
         classes_dir = work / "classes"
         run([java_tool("javac"), "-encoding", "UTF-8", "-cp", cp,
              "-d", classes_dir, java_stage / "McgsJetAssembler.java"])
-    env = dict(os.environ, LANG="C.UTF-8")
-    sep = ";" if os.name == "nt" else ":"
+    env = dict(os.environ, LANG="C.UTF-8", PYTHONUTF8="1")
+    sep = sep_cp
+    if not (Path(classes_dir) / "McgsJetAssembler.class").exists():
+        raise SystemExit(
+            f"Thiếu McgsJetAssembler.class trong {classes_dir}")
     staged_out = work / "recovered-staged.mcp"
     if staged_out.exists():
         staged_out.unlink()
@@ -563,4 +603,14 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit as exc:
+        if isinstance(exc.code, str) and exc.code:
+            print(f"[XX] {exc.code}", flush=True)
+            raise SystemExit(1)
+        raise
+    except Exception as exc:  # không để traceback thô lên log khách
+        print(f"[XX] Lỗi không mong đợi: {type(exc).__name__}: {exc}",
+              flush=True)
+        raise SystemExit(1)
