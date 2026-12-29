@@ -1,0 +1,42 @@
+[package]
+name = "mcgs-recovery-tool"
+version = "1.1.1"
+edition = "2021"
+description = "Khôi phục project McgsPro .MCP từ backup HMI (đầy đủ / dịch ngược runtime)"
+
+[features]
+# Bản console dự phòng: giữ terminal để lấy lỗi khi bản GUI crash.
+console = []
+
+[[bin]]
+name = "mcgs-recovery-tool"
+path = "src/main.rs"
+
+[[bin]]
+name = "mcgs-recovery-tool-console"
+path = "src/main.rs"
+required-features = ["console"]
+
+[dependencies]
+# Chỉ glow/OpenGL. wgpu (v0.2.1) bị bỏ: exe cross-compile crash
+# 0xC0000005 trên máy người dùng trước cả log đầu tiên.
+eframe = "0.29"
+egui = "0.29"
+rfd = "0.15"
+serde_json = "1"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+# ed25519-dalek 2.x dùng rand_core 0.6 nhưng không re-export module này.
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[[bin]]
+name = "mcgs-keygen"
+path = "src/keygen.rs"

@@ -1,0 +1,27 @@
+# Build outputs
+/target/
+/dist/
+/runtime/
+*.exe
+*.old.exe
+
+# TUYET DOI khong len GitHub: khoa rieng ky key + admin
+/admin/
+**/mcgs-license-private.key
+*.key
+*.pem
+
+# File khach / sample / project
+*.MCP
+*.mcp
+context.dat
+index.dat
+#BKCompreProj.bin
+
+# Python
+__pycache__/
+*.pyc
+
+# Misc
+*.log
+.DS_Store

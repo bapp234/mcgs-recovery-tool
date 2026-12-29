@@ -1,0 +1,275 @@
+//! Tự kiểm tra + bổ sung component tương thích ActiveX của McgsPro.
+//!
+//! Bảng Recipe/báo lỗi trong project là control plugin, McgsPro chỉ
+//! vẽ được khi máy có component ở
+//! `Program\ActiveX\外挂版本构件\...`. Nhiều bản cài thiếu thư mục
+//! ActiveX (trống) nên bảng trắng + báo Invalid Obj. Tool đóng kèm
+//! cây component (trích từ bộ cài McgsPro 3.3.6.6354) và tự chép
+//! phần còn thiếu vào thư mục cài McgsPro, không ghi đè file đã có.
+
+#[cfg(target_os = "windows")]
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Cây component đóng kèm: (đường dẫn dưới `Program\ActiveX`, nội dung).
+const ACTIVEX_FILES: &[(&str, &[u8])] = &[
+    ("外挂版本构件/报警浏览动画构件/AlarmTableView.ui",
+     include_bytes!("../assets/activex/外挂版本构件/报警浏览动画构件/AlarmTableView.ui")),
+    ("外挂版本构件/报警条动画构件/AlarmScrollBar.ui",
+     include_bytes!("../assets/activex/外挂版本构件/报警条动画构件/AlarmScrollBar.ui")),
+    ("外挂版本构件/配方构件/DrawRecipe.ui",
+     include_bytes!("../assets/activex/外挂版本构件/配方构件/DrawRecipe.ui")),
+    ("外挂版本构件/GIF/DrawGif.ui",
+     include_bytes!("../assets/activex/外挂版本构件/GIF/DrawGif.ui")),
+    ("外挂版本构件/XY曲线/XYPicture.ui",
+     include_bytes!("../assets/activex/外挂版本构件/XY曲线/XYPicture.ui")),
+    ("外挂版本构件/二维码/DrawQRcode.ui",
+     include_bytes!("../assets/activex/外挂版本构件/二维码/DrawQRcode.ui")),
+    ("外挂版本构件/键盘按钮动画构件/DrawButtonKeycode.ui",
+     include_bytes!("../assets/activex/外挂版本构件/键盘按钮动画构件/DrawButtonKeycode.ui")),
+];
+
+/// 3 component bắt buộc cho bảng Recipe/báo lỗi.
+const REQUIRED: &[&str] = &[
+    "外挂版本构件/报警浏览动画构件/AlarmTableView.ui",
+    "外挂版本构件/报警条动画构件/AlarmScrollBar.ui",
+    "外挂版本构件/配方构件/DrawRecipe.ui",
+];
+
+static DONE: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Chạy kiểm tra/bổ sung component + cảnh báo locale đúng 1 lần mỗi
+/// tiến trình. Dòng log gửi qua `log`; trả về các dòng cảnh báo để
+/// ghi kèm báo cáo khôi phục.
+pub fn ensure(log: &mut dyn FnMut(String)) -> Vec<String> {
+    if let Some(warnings) = DONE.get() {
+        return warnings.clone();
+    }
+    let mut lines = Vec::new();
+    run(&mut |l| lines.push(l));
+    for l in &lines {
+        log(l.clone());
+    }
+    let warnings: Vec<String> = lines
+        .into_iter()
+        .filter(|l| l.starts_with("CẢNH BÁO"))
+        .collect();
+    let _ = DONE.set(warnings.clone());
+    warnings
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run(_log: &mut dyn FnMut(String)) {}
+
+/// Codepage hệ thống (ACP) hiện tại, vd "936" cho zh-CN.
+/// None nếu không đọc được / không phải Windows.
+pub fn system_codepage() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        return reg_query(r"HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage", "ACP");
+    }
+    #[cfg(not(target_os = "windows"))]
+    None
+}
+
+/// Tên locale hệ thống để hiện trong modal, vd "vi-VN".
+pub fn system_locale_name() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(name) = reg_query(r"HKCU\Control Panel\International", "LocaleName") {
+            if !name.trim().is_empty() {
+                return name.trim().to_string();
+            }
+        }
+        if let Some(cp) = system_codepage() {
+            return format!("codepage {cp}");
+        }
+    }
+    "không rõ".into()
+}
+
+/// True khi locale hệ thống đã là zh-CN (codepage 936) hoặc không
+/// phải Windows (không cần modal).
+pub fn locale_is_zh_cn() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return system_codepage().as_deref() == Some("936");
+    }
+    #[cfg(not(target_os = "windows"))]
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn run(log: &mut dyn FnMut(String)) {
+    let installs = detect_mcgspro_programs();
+    if installs.is_empty() {
+        log("CẢNH BÁO: không tìm thấy McgsPro trên máy này nên tool chưa tự bổ sung được component bảng Recipe/báo lỗi. Máy mở project cần cài McgsPro 3.3.6 đầy đủ (có thư mục Program\\ActiveX).".into());
+    }
+    for program in &installs {
+        install_into(program, log);
+    }
+    check_locale(log);
+}
+
+/// Tìm thư mục `Program` của các bản cài McgsPro: qua đăng ký mở
+/// file .mcp trong registry, rồi các đường dẫn thường gặp.
+#[cfg(target_os = "windows")]
+fn detect_mcgspro_programs() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push = |p: PathBuf, out: &mut Vec<PathBuf>| {
+        if p.join("McgsSetPro.exe").exists() {
+            let canon = p.canonicalize().unwrap_or(p);
+            if !out.contains(&canon) {
+                out.push(canon);
+            }
+        }
+    };
+    // HKCR\.mcp -> ProgID (vd McgsPro.doc) -> shell\open\command
+    if let Some(progid) = reg_query(r"HKCR\.mcp", "") {
+        if let Some(cmd) = reg_query(&format!(r"HKCR\{progid}\shell\open\command"), "") {
+            if let Some(exe) = parse_command_exe(&cmd) {
+                if let Some(dir) = exe.parent() {
+                    push(dir.to_path_buf(), &mut out);
+                }
+            }
+        }
+    }
+    for cand in [
+        r"C:\McgsPro\Program",
+        r"D:\mcgspro\program",
+        r"D:\McgsPro\Program",
+        r"C:\Program Files\McgsPro\Program",
+        r"C:\Program Files (x86)\McgsPro\Program",
+    ] {
+        push(PathBuf::from(cand), &mut out);
+    }
+    out
+}
+
+/// Đọc 1 giá trị registry bằng reg.exe (không cần thêm crate).
+#[cfg(target_os = "windows")]
+fn reg_query(key: &str, value: &str) -> Option<String> {
+    let mut cmd = std::process::Command::new("reg");
+    cmd.args(["query", key]);
+    if value.is_empty() {
+        cmd.arg("/ve");
+    } else {
+        cmd.args(["/v", value]);
+    }
+    let out = crate::no_window(&mut cmd)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some(idx) = line.find("REG_SZ") {
+            let v = line[idx + "REG_SZ".len()..].trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Lấy đường dẫn exe từ chuỗi lệnh mở file, vd
+/// `C:\McgsPro\Program\McgsSetPro.exe "%1"`.
+#[cfg(target_os = "windows")]
+fn parse_command_exe(cmd: &str) -> Option<PathBuf> {
+    let cmd = cmd.trim();
+    let path = if let Some(rest) = cmd.strip_prefix('"') {
+        rest.split('"').next()?
+    } else {
+        // Không có ngoặc kép: cắt tại ".exe"
+        let idx = cmd.to_lowercase().find(".exe")? + 4;
+        &cmd[..idx]
+    };
+    Some(PathBuf::from(path.trim()))
+}
+
+
+/// Đường dẫn hiển thị cho khách: bỏ tiền tố extended-length `\\?\`.
+#[cfg(target_os = "windows")]
+fn disp(p: &Path) -> String {
+    p.display().to_string().replace(r"\\?\", "")
+}
+
+/// Bổ sung component còn thiếu vào `<Program>\ActiveX`, không ghi đè.
+#[cfg(target_os = "windows")]
+fn install_into(program: &Path, log: &mut dyn FnMut(String)) {
+    let activex = program.join("ActiveX");
+    let missing_required: Vec<&str> = REQUIRED
+        .iter()
+        .copied()
+        .filter(|rel| !activex.join(rel).exists())
+        .collect();
+    if missing_required.is_empty() {
+        log(format!(
+            "[OK] Component bảng Recipe/báo lỗi: đã đủ trong {}.",
+            disp(&activex)
+        ));
+        return;
+    }
+    log(format!(
+        "Máy thiếu component bảng Recipe/báo lỗi ({}), tool tự bổ sung vào {}…",
+        missing_required
+            .iter()
+            .map(|r| r.rsplit('/').next().unwrap_or(r))
+            .collect::<Vec<_>>()
+            .join(", "),
+        disp(&activex)
+    ));
+    let mut copied = 0usize;
+    for (rel, bytes) in ACTIVEX_FILES {
+        let dest = activex.join(rel);
+        if dest.exists() {
+            continue; // không ghi đè component đã có
+        }
+        let res = dest
+            .parent()
+            .map(|p| std::fs::create_dir_all(p))
+            .unwrap_or(Ok(()))
+            .and_then(|()| std::fs::write(&dest, bytes));
+        match res {
+            Ok(()) => copied += 1,
+            Err(e) => {
+                log(format!(
+                    "CẢNH BÁO: không chép được {} ({e}). Hãy đóng McgsPro, chạy tool bằng quyền quản trị (chuột phải vào file tool -> Run as administrator) rồi mở lại, hoặc cài lại McgsPro 3.3.6 bản đầy đủ.",
+                    disp(&dest)
+                ));
+                return;
+            }
+        }
+    }
+    let still_missing = REQUIRED.iter().any(|rel| !activex.join(rel).exists());
+    if still_missing {
+        log("CẢNH BÁO: bổ sung component chưa đủ, bảng Recipe/báo lỗi có thể vẫn trắng. Hãy chạy tool bằng quyền quản trị (Run as administrator) hoặc cài lại McgsPro 3.3.6 bản đầy đủ.".into());
+    } else {
+        log(format!(
+            "[OK] Đã bổ sung {copied} file component tương thích vào {}. Mở lại McgsPro để bảng Recipe/báo lỗi hiển thị.",
+            disp(&activex)
+        ));
+    }
+}
+
+/// Locale hệ thống (non-Unicode) phải là zh-CN (codepage 936) thì
+/// McgsPro mới đọc đúng đường dẫn thư mục tiếng Trung của component.
+/// Chỉ cảnh báo, không tự đổi locale.
+#[cfg(target_os = "windows")]
+fn check_locale(log: &mut dyn FnMut(String)) {
+    let acp = reg_query(
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage",
+        "ACP",
+    );
+    match acp.as_deref() {
+        Some("936") => {}
+        other => {
+            log(format!(
+                "CẢNH BÁO: locale hệ thống Windows hiện không phải Chinese (Simplified) (codepage {}), bảng Recipe/báo lỗi có thể không hiển thị trong McgsPro. Cách đổi: Settings -> Time & language -> Language & region -> Administrative language settings -> Change system locale -> Chinese (Simplified, China), rồi khởi động lại máy.",
+                other.unwrap_or("?")
+            ));
+        }
+    }
+}

@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""Semantic converters for the remaining MCGS misc control types.
+
+Covers, proven against the supplied McgsPro 3.3.6 sample pair
+(runtime objects in mcgs-out/objects vs editor WndUser blobs):
+
+- 0x503d plugin host (8 runtime): AlarmTableView x3, AlarmScrollBar x4,
+  DrawRecipe x1.  Generic schema: runtime path
+  ``@\\<Name>.drv#<label>[<ver>]`` becomes editor path
+  ``@\\ActiveX\\外挂版本构件\\<category>\\<Name>.ui#<label>[<ver>]``;
+  the 16-byte runtime field after the control name becomes the editor
+  12-byte metadata block ``00 00 + meta[:10]``; runtime font descriptors
+  inside the plugin core expand to 69-byte editor font blocks followed by
+  ``04 00 00 00``.  Result is byte-identical to the editor blob except the
+  uninitialized padding after the GBK face name inside each font block
+  (15 bytes per font; zero-filled here, never reproduce editor garbage).
+  NOTE (2026-12-29): correct payloads alone do not render -- McgsPro
+  also needs the System TYPEINFO class registry row, which has no
+  runtime source; rebuild.py inserts the 3.3.6 template
+  (core/typeinfo_336.bin) by default.  Without TYPEINFO every plugin
+  control shows blank + F4 构件不支持或动态库路径不匹配/数据读取失败
+  even with the ActiveX components installed.
+  Category folder and link-style are per-plugin properties that are NOT
+  derivable from the runtime payload, so they live in PLUGIN_REGISTRY.
+  Unknown plugins raise UnsupportedPlugin instead of guessing a path --
+  build the registry for a target machine by scanning its
+  ``Program\\ActiveX\\**\\*.ui`` tree (folder = category).
+
+- 0x5033 data/history table (5 runtime): byte-exact reconstruction.
+  Column list, displayed-column records (width/variable/id/format),
+  query texts, two font descriptors and the fixed 194-byte tail all
+  parse structurally; runtime texts become editor texts, empty runtime
+  string slots become empty editor texts, and the two runtime-only
+  zero runs in the trailer (8 bytes + final 4) are dropped.
+
+- 0x5009 bitmap (8 runtime): bitmaps reconstruct to the editor
+  schema ``02 00 00 00 + width + height + length + image bytes`` using
+  the runtime image verbatim (never re-encoded or upscaled).  The
+  runtime image is resized/recompressed to the control rect at compile
+  time (8/8 sample images are exactly rect-sized; a full scan of all
+  57 runtime objects found no higher-resolution copy anywhere -- the
+  16 non-window objects contain no image data at all), so the
+  editor's original-resolution image is NOT recoverable; the result is
+  semantically the same picture at runtime resolution.  1 sample
+  carries blink/visible animation (meta word3 = animation count, then
+  shape-style records: type 0x3001 CAniBlink + 20-byte rest, 0x300b
+  CAniVisible + 4-byte rest, 0x0a + compiled expression).  Given the
+  DATACENTRE variable-name list (``var_names``) the expression is
+  decompiled and the animation entries are rebuilt exactly; without
+  it (or on an unknown animation type) AnimatedBitmap is raised
+  unless allow_animation_loss=True, in which case a plain bitmap is
+  emitted and the animation is lost.  Never fall back to carrying the
+  runtime payload verbatim inside an editor envelope: that is the
+  shape McgsPro rejects as damaged.
+
+Integration: in mcgs-window-convert.py convert_control(), dispatch
+0x503d/0x5009/0x5033 to convert_misc() and let UnsupportedMisc propagate
+to the caller's per-control report instead of the legacy envelope
+fallback.  ``fonts`` is the dict from load_fonts() (id -> (LOGFONT28,
+face name)); font ids missing from it raise rather than substituting a
+wrong font.
+
+Self-check:  python part_plugin_misc.py --check <objects_dir> <wnduser_dir>
+"""
+import re
+import struct
+import sys
+from pathlib import Path
+
+VERSION_FLOAT = {0x5009: 1.0, 0x5033: 323.1, 0x503d: 1.0}
+
+DEFAULT_FONTS = {
+    5: (bytes.fromhex("efffffff000000000000000000000000900100000000008603020122"), "Microsoft YaHei"),
+    8: (bytes.fromhex("f2ffffff000000000000000000000000900100000000000003020112"), "Times New Roman"),
+    16: (bytes.fromhex("f2ffffff000000000000000000000000900100000000008603020122"), "Microsoft YaHei"),
+    17: (bytes.fromhex("f4ffffff000000000000000000000000900100000000008603020122"), "Microsoft YaHei"),
+    19: (bytes.fromhex("efffffff000000000000000000000000900100000000000003020112"), "Times New Roman"),
+}
+FACE_LOCALIZED = {"Microsoft YaHei": "微软雅黑", "SimSun": "宋体",
+                  "Microsoft JhengHei": "微軟正黑體"}
+
+# name -> (link_style, category folder under ActiveX\外挂版本构件)
+PLUGIN_REGISTRY = {
+    "AlarmTableView": (256, "报警浏览动画构件"),
+    "AlarmScrollBar": (0, "报警条动画构件"),
+    "DrawRecipe": (256, "配方构件"),
+}
+
+FONT_DESCRIPTOR = re.compile(
+    rb"\x00\x02\x00\x00\x00\x00\x00\x00\x00(....)\x01\x00\x00\x00....", re.S)
+
+
+class UnsupportedMisc(ValueError):
+    """Control cannot be reconstructed faithfully; report, do not guess."""
+
+
+class UnsupportedPlugin(UnsupportedMisc):
+    pass
+
+
+class AnimatedBitmap(UnsupportedMisc):
+    pass
+
+
+def editor_text(value):
+    payload = value.encode("utf-16le")
+    units = len(payload) // 2
+    if units < 0xFF:
+        return b"\xff\xfe\xff" + bytes([units]) + payload
+    return b"\xff\xfe\xff\xff" + struct.pack("<H", units) + payload
+
+
+def write_count(n):
+    return struct.pack("<H", n) if n < 0xFFFF else b"\xff\xff" + struct.pack("<I", n)
+
+
+class Cursor:
+    def __init__(self, buf, pos=0):
+        self.buf, self.pos = buf, pos
+
+    def take(self, n):
+        chunk = self.buf[self.pos:self.pos + n]
+        if len(chunk) != n:
+            raise UnsupportedMisc(f"EOF at {self.pos}, need {n}")
+        self.pos += n
+        return chunk
+
+    def u32(self):
+        return struct.unpack("<I", self.take(4))[0]
+
+    def text(self):
+        return self.take(self.u32()).decode("utf-8")
+
+
+def parse_common_runtime(payload):
+    """version u32, style u32, 1 byte, rect+pen+brush (48), anim u16,
+    base 2 bytes, name text.  Returns (rect_pen_brush, base, name, cursor)
+    with the cursor just past the name."""
+    c = Cursor(payload, 9)
+    rect_pen_brush = c.take(48)
+    c.take(2)  # compiled animation count
+    base = c.take(2)
+    name = c.text()
+    return rect_pen_brush, base, name, c
+
+
+def envelope(kind, style, rect_pen_brush, base, name, meta16,
+             animations=None, tail=None):
+    """Editor common envelope + 12-byte metadata block.
+
+    style is (style1, style2); style1 & 0x100 means the editor carries
+    the 8-zero + empty-text link placeholder before the rect.
+    ``animations`` is a list of rebuilt editor animation entries; when
+    given, the envelope carries their count + entries + the 4-byte
+    runtime tail (payload[57:61]) instead of count 0 + 0000 + base."""
+    style1, style2 = style
+    out = struct.pack("<f", VERSION_FLOAT[kind])
+    out += struct.pack("<2I", style1, style2)
+    if style1 & 0x100:
+        out += b"\x00" * 8 + editor_text("")
+    out += rect_pen_brush
+    if animations:
+        out += struct.pack("<H", len(animations)) + b"".join(animations)
+        out += tail
+    else:
+        out += struct.pack("<H", 0) + b"\x00\x00" + base
+    out += editor_text(name)
+    out += write_count(12) + b"\x00\x00" + meta16[:10]
+    return out
+
+
+def _font(font_id, fonts):
+    fonts = fonts or {}
+    if font_id in fonts:
+        return fonts[font_id]
+    if font_id in DEFAULT_FONTS:
+        return DEFAULT_FONTS[font_id]
+    raise UnsupportedMisc(f"font id {font_id} not in language_font table")
+
+
+def editor_font_map(font_id, fonts):
+    logfont, face = _font(font_id, fonts)
+    face = FACE_LOCALIZED.get(face, face)
+    return b"\x00" + struct.pack("<2I", 1, 0) + logfont + editor_text(face)
+
+
+def plugin_font_block(font_id, fonts):
+    # 69 bytes: length, zero, count/lang, LOGFONT28, GBK face field of
+    # 28 bytes.  Editor leaves uninitialized bytes after the NUL; zero-fill.
+    logfont, face = _font(font_id, fonts)
+    face_raw = FACE_LOCALIZED.get(face, face).encode("gbk", "replace")[:27]
+    return (struct.pack("<I", 0x45) + b"\x00" + struct.pack("<2I", 1, 0)
+            + logfont + face_raw.ljust(28, b"\x00"))
+
+
+# --- 0x503d plugin host ---------------------------------------------------
+
+def convert_plugin(payload, fonts=None, registry=None):
+    registry = PLUGIN_REGISTRY if registry is None else registry
+    rect_pen_brush, base, name, c = parse_common_runtime(payload)
+    meta16 = c.take(16)
+    path = c.text()
+    m = re.match(r"@\\(.+)\.drv#(.+)\[(.+)\]$", path)
+    if not m:
+        raise UnsupportedPlugin(f"unparsable plugin path {path!r}")
+    plugin, label, version = m.groups()
+    if plugin not in registry:
+        raise UnsupportedPlugin(
+            f"unknown plugin {plugin}#{label}[{version}]: category folder "
+            "and link style are not in the runtime payload; add it to the "
+            "registry from the target machine's ActiveX tree")
+    style1, category = registry[plugin]
+    core = c.take(c.u32())
+    if c.pos != len(payload):
+        raise UnsupportedPlugin(f"plugin {plugin}: {len(payload) - c.pos} trailing bytes")
+    out_core = bytearray()
+    pos = 0
+    for match in FONT_DESCRIPTOR.finditer(core):
+        font_id = struct.unpack("<I", match.group(1))[0]
+        out_core += core[pos:match.start()]
+        out_core += plugin_font_block(font_id, fonts) + b"\x04\x00\x00\x00"
+        pos = match.end()
+    out_core += core[pos:]
+    editor_path = f"@\\ActiveX\\外挂版本构件\\{category}\\{plugin}.ui#{label}[{version}]"
+    out = envelope(0x503d, (style1, 0), rect_pen_brush, base, name, meta16)
+    out += editor_text(editor_path)
+    out += struct.pack("<I", len(out_core)) + bytes(out_core)
+    return out
+
+
+# --- 0x5033 data/history table ---------------------------------------------
+
+def convert_data_table(payload, fonts=None):
+    rect_pen_brush, base, name, c = parse_common_runtime(payload)
+    meta16 = c.take(16)
+    out = envelope(0x5033, (0, 0), rect_pen_brush, base, name, meta16)
+    out += b"\x00" * 6
+    n = c.u32()
+    out += struct.pack("<I", n)
+    for _ in range(n):  # all data columns: name + type word
+        text, word = c.text(), c.u32()
+        out += editor_text(text) + struct.pack("<I", word)
+    m = c.u32()
+    out += struct.pack("<I", m)
+    for _ in range(m):  # displayed columns
+        width, flag = c.u32(), c.u32()
+        var, var_id = c.text(), c.text()
+        zero1, fmt = c.u32(), c.text()
+        tail = [c.u32() for _ in range(3)]
+        if zero1 or tail[0]:
+            raise UnsupportedMisc("0x5033 displayed-column string slot not empty")
+        out += struct.pack("<2I", width, flag)
+        out += editor_text(var) + editor_text(var_id) + editor_text("")
+        out += editor_text(fmt) + editor_text("")
+        out += struct.pack("<2I", tail[1], tail[2])
+    zero, name2 = c.u32(), c.text()
+    gap = c.take(48)
+    group = c.text()
+    empty = c.take(32)
+    if gap != b"\x00" * 48 or empty != b"\x00" * 32:
+        raise UnsupportedMisc("0x5033 rest zero blocks differ from schema")
+    out += struct.pack("<I", zero) + editor_text(name2) + gap
+    out += editor_text(group) + editor_text("") * 8
+    bools = [c.u32() for _ in range(7)]
+    queries = [c.text() for _ in range(3)]
+    word, query4 = c.u32(), c.text()
+    words = [c.u32() for _ in range(7)]
+    out += struct.pack("<7I", *bools)
+    for q in queries:
+        out += editor_text(q)
+    out += struct.pack("<I", word) + editor_text(query4)
+    out += struct.pack("<7I", *words)
+    rest = payload[c.pos:]
+    if len(rest) != 194:
+        raise UnsupportedMisc(f"0x5033 tail is {len(rest)} bytes, schema expects 194")
+    # color + font descriptor + font descriptor + 148-byte trailer
+    out += rest[:4]
+    for off in (4, 25):
+        match = FONT_DESCRIPTOR.match(rest, off)
+        if not match:
+            raise UnsupportedMisc(f"0x5033 font descriptor missing at tail+{off}")
+        font_id = struct.unpack("<I", match.group(1))[0]
+        out += editor_font_map(font_id, fonts)
+    trailer = rest[46:]
+    if trailer[-48:-40] != b"\x00" * 8 or trailer[-4:] != b"\x00" * 4:
+        raise UnsupportedMisc("0x5033 trailer zero runs differ from schema")
+    # drop the 8 runtime-only zeros and the final runtime-only zero word
+    out += trailer[:-52] + trailer[-52:-48] + trailer[-40:-4]
+    return out
+
+
+# --- 0x5009 bitmap ----------------------------------------------------------
+
+def _image_dims(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">2I", data[16:24])
+    if data[:3] == b"\xff\xd8\xff":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
+            if marker in (0xC0, 0xC1, 0xC2):
+                height, width = struct.unpack(">2H", data[i + 5:i + 9])
+                return width, height
+            i += 2 + seg_len
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return struct.unpack("<2H", data[6:10])
+    if data[:2] == b"BM" and len(data) >= 26:
+        return struct.unpack("<2i", data[18:26])
+    raise UnsupportedMisc("0x5009 image format not PNG/JPEG/GIF/BMP")
+
+
+# Animation records preceding a 0x5009 image use the shape schema:
+# type u32, 0x0a, compiled-expression length u32, compiled expression,
+# then a fixed-size property rest that is identical in the editor.
+BITMAP_ANIM_CLASSES = {0x3001: ("CAniBlink", 20), 0x300B: ("CAniVisible", 4)}
+_EXPR_HEADER = struct.pack("<5I", 3, 0, 1, 3, 0)
+_EXPR_TRAILER = bytes.fromhex("472c0000000001")
+_SYSTEM_VARIABLES = {
+    -1: "$Year", -2: "$Month", -3: "$Day", -4: "$Hour",
+    -5: "$Minute", -6: "$Second", -13: "$username",
+}
+
+
+def _decompile_expression(compiled, var_names):
+    """Compiled animation expression -> editor source text.
+
+    Same bytecode as shape animations (part_shape_group): 0x25 push
+    variable id, 0x11 push integer, 0x74 OR jump, 0x65 '=', 0x48 'OR'.
+    Unknown tokens raise instead of guessing."""
+    if not compiled:
+        return ""
+    if var_names is None:
+        raise AnimatedBitmap("animation expression needs DATACENTRE var names")
+    if not compiled.startswith(_EXPR_HEADER) \
+            or not compiled.endswith(_EXPR_TRAILER):
+        raise AnimatedBitmap(f"bad expression framing {compiled[:20].hex()}")
+    body = compiled[len(_EXPR_HEADER):-len(_EXPR_TRAILER)]
+    stack, pos = [], 0
+    while pos < len(body):
+        token = body[pos]
+        pos += 1
+        if token == 0x25:
+            var_id = struct.unpack_from("<i", body, pos)[0]
+            pos += 4
+            if var_id < 0:
+                # System variables (same ids as part_5008/shape).
+                name = _SYSTEM_VARIABLES.get(var_id)
+                if name is None:
+                    raise AnimatedBitmap(
+                        f"system variable id {var_id} unknown")
+                stack.append(name)
+            elif var_id >= len(var_names):
+                raise AnimatedBitmap(f"variable id {var_id} not in table")
+            else:
+                stack.append(var_names[var_id])
+        elif token == 0x11:
+            stack.append(str(struct.unpack_from("<i", body, pos)[0]))
+            pos += 4
+        elif token == 0x74:
+            pos += 4
+        elif token == 0x65:
+            rhs, lhs = stack.pop(), stack.pop()
+            stack.append(f"{lhs}={rhs}")
+        elif token == 0x48:
+            rhs, lhs = stack.pop(), stack.pop()
+            stack.append(f"{lhs} OR {rhs}")
+        else:
+            raise AnimatedBitmap(f"unknown expression token {token:#x}")
+    if len(stack) != 1:
+        raise AnimatedBitmap(f"expression stack depth {len(stack)}")
+    return stack[0]
+
+
+def _bitmap_animations(payload, pos, count, var_names):
+    """Parse ``count`` animation records at ``pos``; return
+    (editor entries, pos just past the last record)."""
+    entries = []
+    for _ in range(count):
+        if pos + 9 > len(payload):
+            raise AnimatedBitmap("animation record overruns payload")
+        anim_type = struct.unpack_from("<I", payload, pos)[0]
+        if anim_type not in BITMAP_ANIM_CLASSES:
+            raise AnimatedBitmap(f"unknown animation type {anim_type:#x}")
+        cls, rest_len = BITMAP_ANIM_CLASSES[anim_type]
+        if payload[pos + 4] != 0x0A:
+            raise AnimatedBitmap(
+                f"animation expr marker {payload[pos + 4]:#x} != 0x0a")
+        expr_len = struct.unpack_from("<I", payload, pos + 5)[0]
+        compiled = payload[pos + 9:pos + 9 + expr_len]
+        if len(compiled) != expr_len:
+            raise AnimatedBitmap("compiled expression overruns payload")
+        rest = payload[pos + 9 + expr_len:pos + 9 + expr_len + rest_len]
+        if len(rest) != rest_len:
+            raise AnimatedBitmap("animation rest overruns payload")
+        expr = _decompile_expression(compiled, var_names)
+        entries.append(b"\xff\xff\x00\x00" + struct.pack("<H", len(cls))
+                       + cls.encode("ascii") + struct.pack("<f", 1.0)
+                       + editor_text(expr) + rest)
+        pos += 9 + expr_len + rest_len
+    return entries, pos
+
+
+def convert_bitmap(payload, fonts=None, allow_animation_loss=False,
+                   var_names=None):
+    rect_pen_brush, base, name, c = parse_common_runtime(payload)
+    meta16 = c.take(16)
+    style_word = struct.unpack_from("<I", payload, 4)[0]
+    if style_word == 0:
+        style = (0, 0)
+    elif style_word == 0x00000100:
+        style = (0, 1)
+    else:
+        raise UnsupportedMisc(f"0x5009 runtime style word {style_word:#x} unknown")
+    rest = payload[c.pos:]
+    image = None
+    animations = None
+    if len(rest) >= 4:
+        img_len = struct.unpack_from("<I", rest, 0)[0]
+        if img_len == len(rest) - 4:
+            image = rest[4:]
+    if image is None:
+        # Animation records precede the image; meta word3 is their count.
+        count = struct.unpack_from("<I", meta16, 12)[0]
+        try:
+            if not 0 < count < 64:
+                raise AnimatedBitmap(f"animation count {count} implausible")
+            animations, pos = _bitmap_animations(payload, c.pos, count,
+                                                 var_names)
+            img_len = struct.unpack_from("<I", payload, pos)[0]
+            if img_len != len(payload) - pos - 4:
+                raise AnimatedBitmap("image length prefix mismatch after "
+                                     "animation records")
+            image = payload[pos + 4:]
+        except AnimatedBitmap as exc:
+            if not allow_animation_loss:
+                raise AnimatedBitmap(
+                    f"0x5009 {name}: cannot rebuild animation ({exc}); "
+                    f"plain bitmap would lose it") from exc
+            animations = None
+            for sig in (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM"):
+                at = rest.find(sig)
+                if at >= 4 and struct.unpack_from("<I", rest, at - 4)[0] == len(rest) - at:
+                    image = rest[at:]
+                    break
+            if image is None:
+                raise UnsupportedMisc(f"0x5009 {name}: image not found in payload")
+    width, height = _image_dims(image)
+    out = envelope(0x5009, style, rect_pen_brush, base, name, meta16,
+                   animations=animations, tail=payload[57:61])
+    out += struct.pack("<4I", 2, width, height, len(image)) + image
+    return out
+
+
+def convert_misc(kind, payload, fonts=None, registry=None,
+                 allow_animation_loss=False, var_names=None):
+    if kind == 0x503d:
+        return convert_plugin(payload, fonts, registry)
+    if kind == 0x5033:
+        return convert_data_table(payload, fonts)
+    if kind == 0x5009:
+        return convert_bitmap(payload, fonts, allow_animation_loss,
+                              var_names=var_names)
+    raise UnsupportedMisc(f"kind {kind:#x} not handled by part_plugin_misc")
+
+
+# --- self-check against the sample pair -------------------------------------
+
+def _load_main_converter():
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "mcgs-window-convert.py"
+    spec = importlib.util.spec_from_file_location("mcgs_window_convert", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check(objects_dir, wnduser_dir):
+    wc = _load_main_converter()
+    fonts = wc.load_fonts(objects_dir)
+    var_names = wc.load_context(objects_dir)["variables"] or None
+    rt_files = sorted(p for p in Path(objects_dir).glob("*.bin")
+                      if ".raw." not in p.name and 6 <= int(p.name[:2]) <= 46)
+    stats = {}
+    for idx, rf in enumerate(rt_files):
+        win = wc.parse_runtime(rf.read_bytes())
+        editor, _ = wc.editor_controls(
+            (Path(wnduser_dir) / f"{idx:03d}_lbObjects.bin").read_bytes())
+        for kind in (0x503d, 0x5009, 0x5033):
+            rts = [ctl for ctl in win["controls"] if ctl[0] == kind]
+            eds = [ctl[1] for ctl in editor if ctl[0] == kind]
+            for j, (_, _, payload) in enumerate(rts):
+                entry = stats.setdefault(kind, [0, 0, 0, 0])
+                entry[0] += 1
+                try:
+                    conv = convert_misc(kind, payload, fonts,
+                                        var_names=var_names)
+                except UnsupportedMisc as exc:
+                    print(f"win{idx} {win['name']} {kind:#x}: UNSUPPORTED {exc}")
+                    continue
+                entry[1] += 1
+                if j < len(eds):
+                    if conv == eds[j]:
+                        entry[2] += 1
+                    else:
+                        diff = sum(1 for a, b in zip(conv, eds[j]) if a != b)
+                        entry[3] += diff
+                        print(f"win{idx} {win['name']} {kind:#x}: len "
+                              f"{len(conv)} vs editor {len(eds[j])}, "
+                              f"{diff} differing bytes in overlap")
+                else:
+                    print(f"win{idx} {win['name']} {kind:#x}: converted "
+                          f"{len(conv)} bytes (editor copy is inside a group)")
+    for kind in sorted(stats):
+        total, converted, exact, diff = stats[kind]
+        print(f"{kind:#06x}: {converted}/{total} semantic, "
+              f"{exact} byte-exact vs top-level editor blob, "
+              f"{diff} total differing bytes (font garbage / image re-encode)")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--check":
+        check(sys.argv[2], sys.argv[3])
+    else:
+        print(__doc__)

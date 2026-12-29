@@ -1,0 +1,66 @@
+# MCGS Recovery Tool — bản final (v1.1.1)
+
+## Build 1 file exe cho khách (trên Windows của Amelia)
+1. Giải nén gói, bấm đúp `BUILD-EXE.bat` (máy build cần Rust từ rustup.rs + JDK 17+ để biên dịch assembler; lần đầu cần mạng tải crate + runtime ~60MB, cache trong `runtime-cache\`).
+2. Script tự tạo cặp khóa license trong `admin\`, tải runtime portable chính thức và kiểm tra SHA-256:
+   - Python 3.12.10 embeddable amd64 từ python.org (PSF License), hash đối chiếu file SPDX của python.org.
+   - Eclipse Temurin JRE 21 LTS Windows x64 từ Adoptium API (GPLv2 with Classpath Exception), hash đối chiếu checksum Adoptium.
+   - Biên dịch sẵn `McgsJetAssembler.class` (`--release 17`) nên khách chỉ cần JRE, không cần JDK/javac.
+   Cả ba nhúng vào 1 exe duy nhất.
+3. Gửi khách duy nhất `dist\khach\MCGS-Recovery-Tool.exe` (dự kiến ~70-85MB).
+4. Giữ riêng `dist\admin\` (keygen + khóa riêng). **Tuyệt đối không gửi khách, không commit công khai.**
+5. Máy khách **không cần cài Python/JDK, không cần PATH**. Lần đầu chạy exe tự giải nén runtime ra `C:\mcgs-recovery-runtime-1.1.1-<hash>` (thư mục ASCII an toàn, ~180MB), các lần sau dùng lại. Subprocess chạy ngầm, không bật terminal.
+
+Không dùng exe cross-compile mingw từ Linux (từng crash 0xC0000005); build native trên Windows là đường đã chạy được.
+
+## Giao diện (v1.1.0)
+Tối + hổ phách, góc vuông, menu bar kiểu McgsPro, mọi thông tin nằm trong log terminal (`[OK]`/`[!!]`/`[XX]`). Không hiện số lượt demo, không checkbox.
+- **Tệp(F)**: Chọn thư mục…, Thư mục xuất… (chọn một lần, tool nhớ trong `license.json`), Mở thư mục kết quả, Xóa log, Thoát.
+- **Kích hoạt(K)**: mã máy (sao chép được) + ô dán key + nút Kích hoạt. Trạng thái kích hoạt hiện ở góc phải thanh menu.
+- **Trợ giúp(H)**: Kiểm tra cập nhật, Hướng dẫn sử dụng (mở `Huong-dan-MCGS-Recovery-Tool.pdf` đặt cạnh exe), Về tool này.
+- Thân: nút **Chọn thư mục** + **CHẠY** cạnh nhau, log bên dưới. Bấm CHẠY là tự quét, tự kiểm tra component/locale/mật khẩu project, báo hết trong log. Thay bảng thiếu component bằng ô ghi chú: tắt nội bộ (giữ bảng thật). Mật khẩu mở project: tự phát hiện và gỡ, không có mật khẩu thì giữ nguyên file gốc từng byte.
+- **Modal locale**: mở tool mà locale hệ thống không phải zh-CN (codepage ≠ 936) thì hiện hộp "Chưa đúng locale", khách bấm **Đổi giúp tôi** thì tool nâng quyền đổi locale sang Chinese (Simplified) + hẹn khởi động lại sau 30 giây (hủy bằng `shutdown /a`), bấm **Để sau** thì chạy tiếp và cảnh báo trong log. Ô "Không hỏi lại lần sau" được nhớ.
+
+## Phím tắt (keybindings)
+Mặc định: `Ctrl+O` Chọn thư mục, `F5`/`Ctrl+Enter` CHẠY, `Alt+F`/`Alt+K`/`Alt+H` mở menu Tệp/Kích hoạt/Trợ giúp, `Ctrl+L` Xóa log, `Ctrl+E` Mở thư mục kết quả, `Esc` đóng modal/menu. Phím tắt hiện cạnh mục menu tương ứng.
+Sửa phím trong `%APPDATA%\MCGSRecovery\keybindings.json` (tool tự tạo file mẫu lần đầu chạy; một action nhận 1 chuỗi `"Ctrl+O"` hoặc mảng `["F5","Ctrl+Enter"]`; khởi động lại tool để áp dụng). File lỗi thì tool log một dòng cảnh báo và dùng phím mặc định.
+
+## Demo / Full
+- Demo: tối đa **3 lần khôi phục thành công**, đếm bền trong `%APPDATA%\MCGSRecovery\license.json` (giao diện không hiện số lượt). Thư mục xuất có hậu tố `-DEMO`, báo cáo có cảnh báo DEMO. Hết lượt khóa khôi phục.
+- Khách gửi **mã máy** trong menu Kích hoạt(K). Amelia chạy `CAP-KEY.bat`, nhập mã máy, copy key `MCGS1...` gửi khách.
+- Khách dán key, bấm **Kích hoạt**: full không giới hạn, bỏ hậu tố/cảnh báo DEMO. Key ký Ed25519 offline, gắn đúng mã máy; sửa key hoặc dùng máy khác sẽ bị từ chối.
+- Lưu ý: demo counter lưu local nên người rành kỹ thuật có thể xóa file state để reset; đây là rào demo, không phải DRM tuyệt đối.
+
+## Dùng
+Chọn thư mục backup (một hoặc nhiều) → CHẠY. Thư mục xuất chọn một lần trong menu Tệp(F) rồi tool nhớ.
+Mỗi backup ra thư mục riêng theo tên (trùng tên tự thêm hậu tố), bên trong `recovered.mcp` + `bao-cao-khoi-phuc.md`.
+CLI vẫn còn: `scan`, `recover [--replace-plugins] [--reset-project-password]`, `batch`, `machine-id`, `activate <KEY>`, `check-components`, `license-status`.
+
+## Cập nhật tự động (Trợ giúp → Kiểm tra cập nhật)
+
+Kiến trúc GitHub (2 repo):
+- **Source: `bapp234/mcgs-recovery-tool` — PRIVATE.** Không public source, không khóa riêng/admin/sample khách trong repo (xem `.gitignore`).
+- **Phát hành: `bapp234/mcgs-recovery-tool-releases` — PUBLIC, chỉ chứa bản build** (`update.json` ở nhánh `main` + file exe đính kèm GitHub Releases). Repo private thì khách tải release asset phải có token/đăng nhập, nên không dùng repo source để phát hành; nhúng token vào exe là lộ token. Repo releases public thì khách tải cập nhật **không cần tài khoản GitHub**. Đánh đổi: ai cũng tải được exe demo (vẫn khóa demo 3 lượt + key theo máy), source vẫn kín.
+- Tool đọc manifest tại `https://raw.githubusercontent.com/bapp234/mcgs-recovery-tool-releases/main/update.json`.
+
+Quy trình ra bản mới:
+1. Tăng `version` trong `Cargo.toml`, chạy `BUILD-EXE.bat` → ra `dist\khach\MCGS-Recovery-Tool.exe` + `dist\khach\update.json` (đã điền version, SHA-256, URL tải `releases/latest/download/...`).
+2. Tự test exe (mở tool, CHẠY 1 backup, F4 trong McgsPro).
+3. Ở repo `mcgs-recovery-tool-releases`: tạo Release tag `v<version>`, đính kèm `MCGS-Recovery-Tool.exe` (đúng tên này), publish.
+4. Commit `update.json` mới lên nhánh `main` của repo releases (ghi chú thay đổi vào trường `notes` nếu muốn).
+5. Khách bấm Kiểm tra cập nhật: tool tải manifest, so phiên bản, tải exe, **kiểm SHA-256 khớp mới thay**, đổi tên bản cũ thành `.old.exe`, tự khởi động lại. Mất mạng/manifest lỗi thì log cảnh báo, tool dùng tiếp bình thường.
+
+## Chống dịch ngược (mức obfuscation)
+- Lõi (Python core, `typeinfo_336.bin`, `McgsJetAssembler.java`/`.class`, jars) được **mã hóa ChaCha20 + HMAC-SHA256 lúc build** (`build.rs` → `core.pack` nhúng trong exe). Lúc chạy giải mã vào thư mục tạm riêng, khóa quyền chỉ user hiện tại (icacls), **xóa ngay sau khi chạy xong** — không để `.py` đọc được trong thư mục runtime cố định. Python/JRE portable (phần mềm công khai) vẫn giải nén bình thường.
+- Bản release: strip symbol, LTO, codegen-units=1, panic=abort, opt-level=3. Chuỗi nhạy cảm (URL cập nhật, đường dẫn license, hằng kiểm key) XOR-che lúc biên dịch. Kiểm tra debugger cơ bản (`IsDebuggerPresent`, chỉ bản release Windows): phát hiện thì log và tự đóng.
+- **Giới hạn thật**: khóa giải mã nằm trong binary (đã tách + che), nên đây là rào chống đọc trộm/dịch ngược nhanh, không phải bảo mật tuyệt đối trước người quyết tâm phân tích binary. Muốn chắc hơn nữa: biên dịch lõi thành native (Nuitka/viết lại Rust) hoặc đưa xác thực key lên server — chưa làm.
+
+## Reset mật khẩu mở project
+
+Tool tự phát hiện và gỡ khi CHẠY (CLI: `--reset-project-password`), chỉ dùng cho project được chủ sở hữu ủy quyền. Cơ chế đã chứng minh bằng file mẫu đặt mật khẩu thật trong McgsPro 3.3.6 (2026-12-29): mật khẩu project mã hóa 64 byte đầu của mỗi blob cửa sổ/thiết bị/chiến lược, mã hóa toàn bộ ACCESSRIGHT và thêm dấu System VERSION. Tool gỡ không cần biết mật khẩu: khôi phục header mẫu, lấy bản plaintext chiến lược từ StgyAndTrigger, khôi phục ACCESSRIGHT từ object runtime trong cùng backup, xóa dấu VERSION, dựng lại vào file Jet mới không mật khẩu database. Không phát hiện mật khẩu thì giữ nguyên file gốc từng byte. Cần thư mục backup đầy đủ (context.dat/index.dat) chứ không chỉ riêng #BKCompreProj.bin. Giữ nguyên toàn bộ dữ liệu và tài khoản/mật khẩu runtime (SecurityUser); mật khẩu riêng từng cửa sổ và mật khẩu đăng nhập runtime không đổi. Backup không upload vốn không mang mật khẩu mở project. Mở kiểm chứng bằng McgsPro trước khi nạp HMI.
+
+**Fix 2026-12-29 (bảng Recipe/báo lỗi trắng):** nguyên nhân không nằm ở payload control plugin (so byte với file gốc chỉ lệch padding rác sau tên font GBK) mà ở row `TYPEINFO` (System iID 10) bị thiếu trong file khôi phục — đó là registry class/type của editor, thiếu nó McgsPro báo 构件不支持或动态库路径不匹配 + 数据读取失败 và bảng trắng dù đã cài đủ ActiveX + locale zh-CN. Tool nay đóng kèm template `core/typeinfo_336.bin` (trích từ project mẫu G-series 1024x600 trong bộ cài McgsPro 3.3.6.6354 chính hãng, có đủ entry AlarmTableView/AlarmScrollBar/DrawRecipe) và `rebuild.py` chèn row TYPEINFO mặc định. Amelia đã kiểm chứng 2026-12-29: bảng Recipe GOC hiện thật, lỗi plugin báo lỗi hết; F4 còn 1 lỗi 所选配方组不存在 (nhóm recipe đã chọn không tồn tại) trên DrawRecipe. **Fix tiếp 2026-12-29:** blob `MCGS_RECIPE_GR1` khôi phục ghi 0 ở 4 byte đầu thay vì version float 320.101 của class recipe — đó là field duy nhất lệch so với file gốc (MCGS_RECIPE_DATA và phần còn lại của blob giống hệt), và McgsPro từ chối định nghĩa nhóm khi version = 0. `rebuild.py` nay ghi 320.101. Thay ô ghi chú tắt nội bộ trong GUI v1.1.0 (CLI: `--replace-plugins` để bật). File test mới: `workspace/your_files/mcgs-plugin-fix-test/recovered-plugin-fix2.MCP` chờ Amelia F4 kiểm chứng hết lỗi nhóm recipe.
+
+**Tự bổ sung component ActiveX (2026-12-29):** tool đóng kèm cây component tương thích (`assets/activex/外挂版本构件/`, trích từ bộ cài McgsPro 3.3.6.6354) trong exe. Khi mở tool (và trước lần khôi phục đầu tiên) tool tự tìm McgsPro (registry mở file .mcp + `C:\McgsPro\Program`, `D:\mcgspro\program`…), kiểm tra 3 file `AlarmTableView.ui`/`AlarmScrollBar.ui`/`DrawRecipe.ui` ở `Program\ActiveX\外挂版本构件\...`; thiếu thì tự chép phần còn thiếu (không ghi đè file đã có), log tiếng Việt trong nhật ký; lỗi quyền thì báo chạy Run as administrator. Locale hệ thống không phải zh-CN (codepage ≠ 936): v1.1.0 hiện modal hỏi khách, khách đồng ý mới tự đổi + hẹn restart. Cảnh báo môi trường cũng ghi vào cuối `bao-cao-khoi-phuc.md`. CLI: `mcgs-recovery-tool check-components`. Với khách, gọi là "component tương thích" đi kèm tool.
+
+**Fix v1.1.1 (2026-12-29, lỗi chạy thư mục upload thật trên Windows):** bản đầy đủ không mật khẩu từng fail ở bước tự kiểm tra mật khẩu vì core gọi Java `dumpfull` không cần thiết và nuốt mất stderr của assembler (chỉ còn traceback Python). Nay nhận diện khóa bằng Python thuần (header hằng MCGS-SET DOCUMENT còn nguyên văn = không khóa; mẫu thật 43–45 lần, mẫu khóa 0 lần): không khóa thì giữ nguyên từng byte, không gọi Java; có khóa mới dumpfull + gỡ. Classpath jars liệt kê tường minh thay wildcard `jars\*`. Lỗi Java hiện thông điệp thật của assembler với tiền tố [XX], core không còn in traceback thô, GUI phân loại dòng traceback là [XX]. Scan mode full không còn liệt kê losses runtime (project gốc giữ nguyên group/comment/ảnh). Kiểm chứng: upload thật ra file khớp từng byte recovered-upload.mcp 5.672.960B; backup đầy đủ khóa dựng từ mẫu test-mat-khau gỡ thành công VERIFY OK; partial objects VERIFY OK 4.792.320B; cargo test 10/10 + check windows-gnu pass. Amelia build lại exe bằng BUILD-EXE.bat và chạy lại thư mục upload trên Windows để xác nhận.
