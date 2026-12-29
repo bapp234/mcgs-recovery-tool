@@ -195,15 +195,31 @@ def plugin_font_block(font_id, fonts):
 
 # --- 0x503d plugin host ---------------------------------------------------
 
+def parse_plugin_path(path):
+    """Plugin path -> (plugin, label, version).
+
+    Two runtime shapes seen in the wild:
+    - ``@\\<Name>.drv#<label>[<ver>]`` (khong-upload sample);
+    - already-editor ``@\\\\ActiveX\\\\外挂版本构件\\\\<category>\\\\<Name>.ui
+      #<label>[<ver>]`` with doubled backslashes (flie backup sample,
+      2026-12-29: parser rejected it, fallback broke all 8 plugins and
+      F4 reported component unsupported / path mismatch).
+    Normalize first: forward slashes and any run of backslashes become
+    one backslash, then accept either the .drv runtime form or an
+    .ui editor form (plugin name = file stem)."""
+    norm = re.sub(r"\\+", r"\\", path.strip().replace("/", "\\"))
+    m = re.match(r"@\\(?:.*\\)?([^\\#]+)\.(?:drv|ui)#(.+)\[(.+)\]$", norm)
+    if not m:
+        raise UnsupportedPlugin(f"unparsable plugin path {path!r}")
+    return m.groups()
+
+
 def convert_plugin(payload, fonts=None, registry=None):
     registry = PLUGIN_REGISTRY if registry is None else registry
     rect_pen_brush, base, name, c = parse_common_runtime(payload)
     meta16 = c.take(16)
     path = c.text()
-    m = re.match(r"@\\(.+)\.drv#(.+)\[(.+)\]$", path)
-    if not m:
-        raise UnsupportedPlugin(f"unparsable plugin path {path!r}")
-    plugin, label, version = m.groups()
+    plugin, label, version = parse_plugin_path(path)
     if plugin not in registry:
         raise UnsupportedPlugin(
             f"unknown plugin {plugin}#{label}[{version}]: category folder "
