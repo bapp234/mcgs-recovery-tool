@@ -1,0 +1,147 @@
+name: Build + Release
+
+# Day tag vX.Y.Z (khop version trong Cargo.toml) la GitHub tu build exe
+# tren windows-latest, tu tao Release o repo public releases, tu cap nhat
+# update.json. Amelia khong build tay, khong tao Release tay nua.
+# workflow_dispatch: chay tay tu tab Actions, version lay tu Cargo.toml.
+#
+# Secrets can dan MOT LAN (Settings > Secrets and variables > Actions):
+#   MCGS_LICENSE_PRIVATE_KEY  noi dung file admin\mcgs-license-private.key
+#   MCGS_LICENSE_PUBLIC_KEY   (khuyen nghi) noi dung admin\license_public_key.txt
+#                             de workflow chan neu dan nham khoa rieng
+#   RELEASES_TOKEN            fine-grained PAT, chi repo
+#                             mcgs-recovery-tool-releases, Contents: Read and write
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Ghi chu phat hanh (notes trong update.json)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xac dinh version, kiem tra tag khop Cargo.toml
+        id: ver
+        shell: pwsh
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tag = $env:GITHUB_REF -replace '^refs/tags/v', ''
+            if ($tag -ne $cargo) { throw "Tag v$tag khong khop version Cargo.toml ($cargo). Sua Cargo.toml roi tag lai." }
+          }
+          "version=$cargo" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $cargo"
+
+      - name: Kiem tra secrets da dan chua
+        shell: pwsh
+        env:
+          PRIV: ${{ secrets.MCGS_LICENSE_PRIVATE_KEY }}
+          TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          if (-not $env:PRIV) { throw 'Thieu secret MCGS_LICENSE_PRIVATE_KEY (Settings > Secrets and variables > Actions).' }
+          if (-not $env:TOKEN) { throw 'Thieu secret RELEASES_TOKEN (fine-grained PAT, Contents RW tren repo releases).' }
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            runtime-cache
+          key: windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-
+
+      - name: Khoi phuc binary assets (base64 + jars Maven, kiem SHA-256)
+        shell: pwsh
+        run: ./ci/restore-binaries.ps1
+
+      - name: Ghi khoa rieng tu secret (file tam, xoa sau build)
+        shell: pwsh
+        env:
+          PRIV: ${{ secrets.MCGS_LICENSE_PRIVATE_KEY }}
+        run: |
+          New-Item -ItemType Directory -Force admin | Out-Null
+          Set-Content admin\mcgs-license-private.key $env:PRIV.Trim() -NoNewline -Encoding ascii
+
+      - name: Build exe (BUILD-EXE.ps1 -Ci)
+        shell: pwsh
+        run: ./BUILD-EXE.ps1 -Ci
+
+      - name: Kiem tra khoa cong khai khop ban da cap key cho khach
+        shell: pwsh
+        env:
+          EXPECTED_PUB: ${{ secrets.MCGS_LICENSE_PUBLIC_KEY }}
+        run: |
+          $pub = (Get-Content src\license_public_key.txt -Raw).Trim()
+          Write-Host "Public key nhung trong exe: $pub"
+          if ($env:EXPECTED_PUB -and $pub -ne $env:EXPECTED_PUB.Trim()) {
+            throw 'Public key suy ra KHONG khop secret MCGS_LICENSE_PUBLIC_KEY: secret khoa rieng dan nham cap khoa. Dung phat hanh.'
+          }
+
+      - name: Xoa khoa rieng khoi runner
+        if: always()
+        shell: pwsh
+        run: Remove-Item admin\mcgs-license-private.key, dist\admin\mcgs-license-private.key -Force -ErrorAction SilentlyContinue
+
+      - name: Tao Release o repo public + dinh exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          $notes = if ($env:NOTES) { $env:NOTES } else { "MCGS Recovery Tool v$env:VERSION" }
+          gh release view "v$env:VERSION" --repo bapp234/mcgs-recovery-tool-releases 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "v$env:VERSION" dist\khach\MCGS-Recovery-Tool.exe --repo bapp234/mcgs-recovery-tool-releases --clobber
+          } else {
+            gh release create "v$env:VERSION" dist\khach\MCGS-Recovery-Tool.exe `
+              --repo bapp234/mcgs-recovery-tool-releases `
+              --title "MCGS Recovery Tool v$env:VERSION" `
+              --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Tao/dinh Release that bai (kiem tra RELEASES_TOKEN).' }
+
+      - name: Cap nhat update.json tren main repo releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          $sha = (Get-FileHash dist\khach\MCGS-Recovery-Tool.exe -Algorithm SHA256).Hash.ToLower()
+          git clone --depth 1 "https://x-access-token:$env:GH_TOKEN@github.com/bapp234/mcgs-recovery-tool-releases.git" releases-repo
+          @{
+            version = $env:VERSION
+            url = "https://github.com/bapp234/mcgs-recovery-tool-releases/releases/download/v$env:VERSION/MCGS-Recovery-Tool.exe"
+            sha256 = $sha
+            notes = $env:NOTES
+          } | ConvertTo-Json | Set-Content releases-repo\update.json -Encoding UTF8
+          Set-Location releases-repo
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add update.json
+          git commit -m "update.json v$env:VERSION"
+          git push
+          Write-Host "Da phat hanh v$env:VERSION, SHA-256 $sha"
