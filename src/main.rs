@@ -789,6 +789,8 @@ struct App {
     locale_dont_ask: bool,
     dark_mode: bool,
     progress_anim: f32,
+    usb_drives: Vec<license::UsbDriveInfo>,
+    usb_scanned: bool,
 }
 
 impl Default for App {
@@ -835,6 +837,8 @@ impl Default for App {
             locale_dont_ask: false,
             dark_mode: false,
             progress_anim: 0.0,
+            usb_drives: Vec::new(),
+            usb_scanned: false,
         }
     }
 }
@@ -1434,7 +1438,12 @@ impl App {
 
                         // Badge trạng thái bản quyền
                         let (dot, bg, label) = if self.license.full {
-                            (th.success, th.success_bg, "Đã kích hoạt")
+                            let lbl = if self.license.active_via_usb.is_some() {
+                                "Đã kích hoạt (USB)"
+                            } else {
+                                "Đã kích hoạt"
+                            };
+                            (th.success, th.success_bg, lbl)
                         } else {
                             (th.warning, th.warning_bg, "Chưa kích hoạt")
                         };
@@ -1678,52 +1687,164 @@ impl App {
                                 }
                             }
                             Menu::Activate => {
+                                ui.set_min_width(316.0);
                                 ui.horizontal(|ui| {
-                                    ui.label(txt("Mã máy:", 12.5, th.muted));
-                                    ui.label(txt_b(self.license.machine_id.clone(), 12.5, th.accent));
-                                    if ui
-                                        .add(
-                                            egui::Button::new(txt("Sao chép", 12.0, th.text))
-                                                .fill(th.panel_alt)
-                                                .stroke(Stroke::new(1.0_f32, th.border))
-                                                .rounding(Rounding::same(4.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        ctx.copy_text(self.license.machine_id.clone());
-                                        self.push_log("[OK] Đã sao chép mã máy.".into());
-                                    }
+                                    ui.label(txt("Mã máy:", 12.0, th.muted));
+                                    ui.label(txt_b(self.license.machine_id.clone(), 12.0, th.accent));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(txt("Sao chép", 11.5, th.text))
+                                                    .fill(th.panel_alt)
+                                                    .stroke(Stroke::new(1.0_f32, th.border))
+                                                    .rounding(Rounding::same(4.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            ctx.copy_text(self.license.machine_id.clone());
+                                            self.push_log("[OK] Đã sao chép mã máy.".into());
+                                        }
+                                    });
                                 });
+
                                 ui.add_space(6.0);
-                                if self.license.full {
-                                    ui.label(txt_b("✓ Đã kích hoạt bản đầy đủ.", 13.0, th.success));
-                                } else {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.key_input)
-                                            .hint_text("Dán key vào đây")
-                                            .desired_width(260.0),
-                                    );
-                                    ui.add_space(6.0);
-                                    let btn = egui::Button::new(txt_b("Kích hoạt", 13.0, th.accent_text))
-                                        .fill(th.accent)
-                                        .stroke(Stroke::NONE)
-                                        .rounding(Rounding::same(4.0))
-                                        .min_size(Vec2::new(260.0, 32.0));
-                                    if ui.add(btn).clicked() {
-                                        match license::activate(&self.key_input) {
-                                            Ok(st) => {
-                                                self.license = st;
-                                                self.key_input.clear();
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                // Khu vực USB Key (cắm máy nào chạy máy đó)
+                                ui.horizontal(|ui| {
+                                    ui.label(txt_b("USB Key di động", 12.0, th.text));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(txt("↻ Quét USB", 11.5, th.info))
+                                                    .fill(th.panel_alt)
+                                                    .stroke(Stroke::new(1.0_f32, th.border))
+                                                    .rounding(Rounding::same(4.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.usb_drives = license::list_usb_drives();
+                                            self.usb_scanned = true;
+                                            self.license = license::load_state();
+                                            if self.license.active_via_usb.is_some() {
                                                 close = true;
-                                                self.push_log(
-                                                    "[OK] Kích hoạt thành công.".into(),
-                                                );
+                                                self.push_log("[OK] Đã nhận USB Key hợp lệ — kích hoạt bản đầy đủ.".into());
                                             }
-                                            Err(e) => self.push_log(format!(
-                                                "[XX] Kích hoạt thất bại: {e}"
-                                            )),
+                                        }
+                                    });
+                                });
+                                if self.usb_scanned {
+                                    if self.usb_drives.is_empty() {
+                                        ui.label(txt("Không thấy ổ USB nào đang cắm.", 11.5, th.muted));
+                                    } else {
+                                        for u in self.usb_drives.clone() {
+                                            ui.horizontal(|ui| {
+                                                if let Some(uid) = u.usb_id {
+                                                    ui.label(txt(format!("{} ", u.drive), 11.5, th.muted));
+                                                    ui.label(txt_b(uid.clone(), 11.5, th.info))
+                                                        .on_hover_text(u.model);
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(txt("Sao chép", 11.0, th.text))
+                                                                    .fill(th.panel_alt)
+                                                                    .stroke(Stroke::new(1.0_f32, th.border))
+                                                                    .rounding(Rounding::same(4.0)),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            ctx.copy_text(uid.clone());
+                                                            self.push_log(format!("[OK] Đã sao chép mã USB ({}): {uid}", u.drive));
+                                                        }
+                                                    });
+                                                } else {
+                                                    ui.label(txt(
+                                                        format!("{} ({}): không có mã phần cứng chuẩn — dùng USB chính hãng (SanDisk/Kingston).", u.drive, u.model),
+                                                        11.0,
+                                                        th.warning,
+                                                    ));
+                                                }
+                                            });
                                         }
                                     }
+                                }
+
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
+                                if self.license.full {
+                                    if let Some(usb_info) = &self.license.active_via_usb {
+                                        ui.label(txt_b(format!("✓ Đã kích hoạt qua USB Key: {usb_info}"), 12.5, th.success));
+                                    } else {
+                                        ui.label(txt_b("✓ Đã kích hoạt bản đầy đủ theo máy.", 12.5, th.success));
+                                    }
+                                } else {
+                                    ui.label(txt("Dán key (nhiều dòng OK) hoặc chọn file mcgs-license.key:", 11.5, th.muted));
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.key_input)
+                                            .hint_text("Dán key MCGS1... vào đây")
+                                            .desired_rows(3)
+                                            .desired_width(304.0),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let half_w = 149.0;
+                                        let btn = egui::Button::new(txt_b("Kích hoạt", 12.5, th.accent_text))
+                                            .fill(th.accent)
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::same(4.0))
+                                            .min_size(Vec2::new(half_w, 32.0));
+                                        if ui.add(btn).clicked() {
+                                            match license::activate(&self.key_input) {
+                                                Ok(st) => {
+                                                    let via_usb = st.active_via_usb.clone();
+                                                    self.license = st;
+                                                    self.key_input.clear();
+                                                    close = true;
+                                                    if let Some(u) = via_usb {
+                                                        self.push_log(format!("[OK] Kích hoạt USB Key thành công ({u}) — đã tự lưu mcgs-license.key lên USB."));
+                                                    } else {
+                                                        self.push_log("[OK] Kích hoạt thành công.".into());
+                                                    }
+                                                }
+                                                Err(e) => self.push_log(format!(
+                                                    "[XX] Kích hoạt thất bại: {e}"
+                                                )),
+                                            }
+                                        }
+                                        let file_btn = egui::Button::new(txt_b("Chọn file .key…", 12.0, th.text))
+                                            .fill(th.panel_alt)
+                                            .stroke(Stroke::new(1.0_f32, th.border_strong))
+                                            .rounding(Rounding::same(4.0))
+                                            .min_size(Vec2::new(half_w, 32.0));
+                                        if ui.add(file_btn).clicked() {
+                                            if let Some(p) = rfd::FileDialog::new()
+                                                .add_filter("MCGS License Key (*.key)", &["key", "txt"])
+                                                .pick_file()
+                                            {
+                                                match license::activate_from_file(&p) {
+                                                    Ok(st) => {
+                                                        let via_usb = st.active_via_usb.clone();
+                                                        self.license = st;
+                                                        self.key_input.clear();
+                                                        close = true;
+                                                        if let Some(u) = via_usb {
+                                                            self.push_log(format!("[OK] Đã kích hoạt USB Key từ file ({u})."));
+                                                        } else {
+                                                            self.push_log("[OK] Đã kích hoạt bản đầy đủ từ file .key.".into());
+                                                        }
+                                                    }
+                                                    Err(e) => self.push_log(format!(
+                                                        "[XX] Kích hoạt từ file thất bại: {e}"
+                                                    )),
+                                                }
+                                            }
+                                        }
+                                    });
                                 }
                             }
                             Menu::Help => {

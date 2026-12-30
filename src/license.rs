@@ -6,16 +6,125 @@ pub const DEMO_LIMIT: u32 = 3;
 const PUBLIC_KEY_HEX: &str = include_str!("license_public_key.txt");
 
 #[derive(Clone, Debug)]
+pub struct UsbDriveInfo {
+    pub drive: String,
+    pub model: String,
+    pub usb_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct LicenseState {
     pub machine_id: String,
     pub demo_used: u32,
     pub full: bool,
+    pub active_via_usb: Option<String>,
 }
 
 impl LicenseState {
     pub fn demo_remaining(&self) -> u32 {
         DEMO_LIMIT.saturating_sub(self.demo_used)
     }
+}
+
+/// Chuẩn hóa Serial phần cứng USB để đồng nhất giữa các đời Windows và cổng USB:
+/// cắt hậu tố `&0`/`&1`, bỏ khoảng trắng/ký tự đặc biệt, viết HOA.
+/// Trả về None nếu serial rỗng, ngắn < 6 ký tự hoặc toàn 1 ký tự lặp (USB no-name).
+pub fn normalize_usb_serial(raw: &str) -> Option<String> {
+    let head = raw.trim().split('&').next().unwrap_or("").trim();
+    let clean: String = head
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if clean.len() < 6 {
+        return None;
+    }
+    let first = clean.as_bytes()[0];
+    if clean.bytes().all(|b| b == first) {
+        return None;
+    }
+    Some(clean)
+}
+
+pub fn usb_id_from_serial(raw: &str) -> Option<String> {
+    let norm = normalize_usb_serial(raw)?;
+    let digest = Sha256::digest(format!("MCGS-RECOVERY-USB-V1|{norm}").as_bytes());
+    let h = hex(&digest[..10]);
+    Some(format!("USB-{}-{}-{}-{}", &h[0..5], &h[5..10], &h[10..15], &h[15..20]))
+}
+
+/// Quét các ổ USB Flash đang cắm trên Windows (đọc Serial phần cứng + ký tự ổ đĩa).
+pub fn list_usb_drives() -> Vec<UsbDriveInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' } | ForEach-Object {
+    $d = $_
+    $ser = if ($d.SerialNumber) { $d.SerialNumber.Trim() } else { '' }
+    if (-not $ser -and $d.PNPDeviceID) {
+        $parts = $d.PNPDeviceID -split '\\'
+        if ($parts.Length -ge 3) { $ser = $parts[2] }
+    }
+    $model = if ($d.Model) { $d.Model.Trim() } else { 'USB Drive' }
+    $parts = Get-CimAssociatedInstance -InputObject $d -ResultClassName Win32_DiskPartition
+    foreach ($p in $parts) {
+        $lds = Get-CimAssociatedInstance -InputObject $p -ResultClassName Win32_LogicalDisk
+        foreach ($ld in $lds) {
+            if ($ld.DeviceID) {
+                Write-Output "$($ld.DeviceID)|$ser|$model"
+            }
+        }
+    }
+}
+"#;
+        let mut cmd = std::process::Command::new("powershell");
+        crate::no_window(&mut cmd);
+        if let Ok(out) = cmd.args(["-NoProfile", "-Command", script]).output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut result = Vec::new();
+            for line in text.lines() {
+                let mut cols = line.splitn(3, '|');
+                let drive = cols.next().unwrap_or("").trim().to_string();
+                let ser = cols.next().unwrap_or("").trim();
+                let model = cols.next().unwrap_or("USB Drive").trim().to_string();
+                if drive.is_empty() { continue; }
+                let usb_id = usb_id_from_serial(ser);
+                result.push(UsbDriveInfo { drive, model, usb_id });
+            }
+            return result;
+        }
+    }
+    Vec::new()
+}
+
+/// Kiểm tra nhanh xem có ổ USB nào đang cắm chứa `mcgs-license.key` hợp lệ không.
+fn detect_usb_license() -> Option<String> {
+    for u in list_usb_drives() {
+        let Some(uid) = u.usb_id else { continue };
+        let key_path = PathBuf::from(format!("{}\\", u.drive)).join("mcgs-license.key");
+        if let Ok(raw) = std::fs::read_to_string(&key_path) {
+            if verify_key(&raw, &uid).is_ok() {
+                return Some(format!("{} ({})", u.drive, uid));
+            }
+        }
+    }
+    None
+}
+
+/// Kiểm tra file `mcgs-license.key` đặt cạnh file .exe (khách chỉ cần thả file là chạy).
+fn detect_beside_exe_license(mid: &str) -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let key_path = dir.join("mcgs-license.key");
+            if let Ok(raw) = std::fs::read_to_string(&key_path) {
+                if verify_key(&raw, mid).is_ok() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -120,22 +229,59 @@ pub fn verify_key(key:&str, expected_machine:&str) -> Result<(),String> {
 }
 
 pub fn load_state() -> LicenseState {
-    let mid=machine_id();
-    let v=read_json();
-    let demo_used=v["demo_used"].as_u64().unwrap_or(0) as u32;
-    let full=v["license_key"].as_str().map(|k| verify_key(k,&mid).is_ok()).unwrap_or(false);
-    LicenseState{machine_id:mid,demo_used,full}
+    let mid = machine_id();
+    let v = read_json();
+    let demo_used = v["demo_used"].as_u64().unwrap_or(0) as u32;
+    let machine_ok = v["license_key"]
+        .as_str()
+        .map(|k| verify_key(k, &mid).is_ok())
+        .unwrap_or(false)
+        || detect_beside_exe_license(&mid);
+    let active_via_usb = if machine_ok {
+        None
+    } else {
+        detect_usb_license()
+    };
+    let full = machine_ok || active_via_usb.is_some();
+    LicenseState { machine_id: mid, demo_used, full, active_via_usb }
 }
 
-pub fn activate(key:&str) -> Result<LicenseState,String> {
-    let mut st=load_state();
-    verify_key(key,&st.machine_id)?;
-    let mut v=read_json();
-    v["license_key"]=serde_json::Value::String(normalize_key(key));
-    v["demo_used"]=serde_json::json!(st.demo_used);
-    write_json(&v);
-    st.full=true;
-    Ok(st)
+/// Kích hoạt tự động: khớp Mã máy -> lưu vào máy; khớp USB đang cắm ->
+/// tự ghi `mcgs-license.key` lên đúng ổ USB đó để cắm máy nào cũng chạy!
+pub fn activate(key: &str) -> Result<LicenseState, String> {
+    let mut st = load_state();
+    let norm = normalize_key(key);
+    if verify_key(&norm, &st.machine_id).is_ok() {
+        let mut v = read_json();
+        v["license_key"] = serde_json::Value::String(norm);
+        v["demo_used"] = serde_json::json!(st.demo_used);
+        write_json(&v);
+        st.full = true;
+        return Ok(st);
+    }
+    // Thử khớp với các USB đang cắm trên máy
+    for u in list_usb_drives() {
+        if let Some(uid) = &u.usb_id {
+            if verify_key(&norm, uid).is_ok() {
+                let key_path = PathBuf::from(format!("{}\\", u.drive)).join("mcgs-license.key");
+                std::fs::write(&key_path, &norm)
+                    .map_err(|e| format!("Key hợp lệ cho USB {} nhưng không ghi được file lên USB: {e}", u.drive))?;
+                st.full = true;
+                st.active_via_usb = Some(format!("{} ({})", u.drive, uid));
+                return Ok(st);
+            }
+        }
+    }
+    // Trả về lỗi chi tiết nhất từ verify_key
+    verify_key(&norm, &st.machine_id)?;
+    unreachable!()
+}
+
+/// Kích hoạt bằng chọn trực tiếp file `.key` (1 chạm, không cần copy/paste).
+pub fn activate_from_file(path: &std::path::Path) -> Result<LicenseState, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("Không đọc được file key: {e}"))?;
+    activate(&raw)
 }
 
 pub fn record_demo_success() -> LicenseState {
@@ -185,5 +331,15 @@ mod tests {
         assert!(verify_key("abc.def.ghi", "AAAA").unwrap_err().contains("thiếu tiền tố MCGS1"));
         assert!(verify_key("MCGS1.onlytwo", "AAAA").unwrap_err().contains("cắt cụt"));
         assert!(verify_key("MCGS1.a.b", "AAAA").unwrap_err().contains("quá ngắn"));
+    }
+    #[test]
+    fn usb_serial_normalization_and_validation() {
+        assert_eq!(normalize_usb_serial("  4C53000123456789&0 "), Some("4C53000123456789".into()));
+        assert_eq!(normalize_usb_serial("00000000"), None);
+        assert_eq!(normalize_usb_serial("123"), None);
+        let id1 = usb_id_from_serial("4C53000123456789&0").unwrap();
+        let id2 = usb_id_from_serial("4c53000123456789").unwrap();
+        assert_eq!(id1, id2);
+        assert!(id1.starts_with("USB-"));
     }
 }
