@@ -108,20 +108,32 @@ export default {
       }
 
       let switched = false;
-      if (rec.machine_id && rec.machine_id !== machineId) {
-        const window30d = now - 30 * 86400;
-        const recent = (rec.switches || []).filter((ts) => ts >= window30d);
-        const maxSw = rec.max_switches_30d || 5;
-        if (recent.length >= maxSw) {
-          return json({
-            error: `Mã key đã đạt giới hạn chuyển máy (${maxSw} lần trong 30 ngày). Liên hệ hỗ trợ.`,
-          }, 429);
+      const maxDevices = typeof rec.max_devices === "number" ? rec.max_devices : 3;
+      const machines = Array.isArray(rec.machines)
+        ? rec.machines
+        : (rec.machine_id ? [rec.machine_id] : []);
+
+      if (!machines.includes(machineId)) {
+        if (maxDevices === 0 || machines.length < maxDevices) {
+          machines.push(machineId);
+        } else {
+          const window30d = now - 30 * 86400;
+          const recent = (rec.switches || []).filter((ts) => ts >= window30d);
+          const maxSw = rec.max_switches_30d || 5;
+          if (recent.length >= maxSw) {
+            return json({
+              error: `Mã key đã đạt giới hạn chuyển máy (${maxSw} lần trong 30 ngày). Liên hệ hỗ trợ.`,
+            }, 429);
+          }
+          recent.push(now);
+          rec.switches = recent;
+          machines.shift();
+          machines.push(machineId);
+          switched = true;
         }
-        recent.push(now);
-        rec.switches = recent;
-        rec.machine_id = machineId;
-        switched = true;
       }
+      rec.machines = machines;
+      rec.machine_id = machineId;
 
       rec.last_seen = now;
       await env.LICENSES.put(kvKey, JSON.stringify(rec));
@@ -163,6 +175,7 @@ export default {
       if (request.method === "POST" && path === "/admin/create") {
         const body = await request.json().catch(() => ({}));
         const days = typeof body.days === "number" ? body.days : 365;
+        const maxDevices = typeof body.max_devices === "number" ? body.max_devices : 3;
         const note = String(body.note || "").trim();
         const maxSwitches = typeof body.max_switches_30d === "number" ? body.max_switches_30d : 5;
         let shortKey = body.custom_key ? normalizeShortKey(body.custom_key) : generateShortKey();
@@ -173,16 +186,18 @@ export default {
           key: shortKey,
           note,
           days,
+          max_devices: maxDevices,
           created_at: Math.floor(Date.now() / 1000),
           activated_at: null,
           expires_at: null,
           machine_id: null,
+          machines: [],
           switches: [],
           max_switches_30d: maxSwitches,
           revoked: false,
         };
         await env.LICENSES.put(`lic:${shortKey}`, JSON.stringify(rec));
-        return json({ ok: true, key: shortKey, days, note });
+        return json({ ok: true, key: shortKey, days, max_devices: maxDevices, note });
       }
       if (request.method === "POST" && path === "/admin/revoke") {
         const body = await request.json().catch(() => ({}));

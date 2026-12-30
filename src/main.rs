@@ -1269,6 +1269,10 @@ impl eframe::App for App {
 
         let th = Theme::from_dark(self.dark_mode);
         th.apply_visuals(ctx);
+        // Thanh cuộn rắn kiểu WinForms luôn rõ ràng khi có nội dung vượt khung.
+        ctx.style_mut(|s| {
+            s.spacing.scroll = egui::style::ScrollStyle::solid();
+        });
 
         self.menu_bar(ctx, &th);
         self.status_bar(ctx, &th);
@@ -1277,11 +1281,15 @@ impl eframe::App for App {
             .frame(egui::Frame::none().fill(th.bg).inner_margin(Margin::same(12.0)))
             .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
-                    // Cột trái: WinForms GroupBoxes (Thao tác, Thư mục xuất, Thống kê).
+                    // Cột trái: WinForms GroupBoxes (có thanh cuộn dọc khi cửa sổ thấp).
                     ui.vertical(|ui| {
-                        let side_w = 204.0;
+                        let side_w = 212.0;
                         ui.set_width(side_w);
-
+                        egui::ScrollArea::vertical()
+                            .id_salt("sidebar_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                        ui.set_width(side_w - 12.0);
                         // Group 1: Thao tác chính
                         let kb = self.keys.clone();
                         group_box(ui, &th, "Thao tác", |ui| {
@@ -1380,6 +1388,7 @@ impl eframe::App for App {
                                 stat_tile(ui, &th, half_w, "Lỗi", failed, th.danger);
                             });
                         });
+                            });
                     });
 
                     ui.add_space(10.0);
