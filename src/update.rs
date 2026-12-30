@@ -67,10 +67,23 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 }
 
 fn fetch_text(url: &str) -> Result<String, String> {
+    // Ưu tiên curl.exe (có sẵn trên Windows 10/11, nhanh ~0.3s thay vì 5-8s mở PowerShell).
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let mut cmd = Command::new(curl_bin);
+    if let Ok(out) = crate::no_window(&mut cmd)
+        .args(["-fsSL", "--connect-timeout", "8", "--max-time", "15", url])
+        .output()
+    {
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { "tải manifest thất bại (curl)".into() } else { err });
+    }
     #[cfg(target_os = "windows")]
     {
         let script = format!(
-            "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
+            "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
              (Invoke-WebRequest -UseBasicParsing -Uri '{}').Content",
             url.replace('\'', "''")
         );
@@ -88,23 +101,28 @@ fn fetch_text(url: &str) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     #[cfg(not(target_os = "windows"))]
-    {
-        let out = Command::new("curl")
-            .args(["-fsSL", "--max-time", "30", url])
-            .output()
-            .map_err(|e| format!("không chạy được curl: {e}"))?;
-        if !out.status.success() {
-            return Err("tải manifest thất bại (curl)".into());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    }
+    Err("không chạy được curl".into())
 }
 
 fn download_file(url: &str, dest: &PathBuf) -> Result<(), String> {
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let mut cmd = Command::new(curl_bin);
+    if let Ok(out) = crate::no_window(&mut cmd)
+        .args(["-fsSL", "--connect-timeout", "10", "--max-time", "300", "-o"])
+        .arg(dest)
+        .arg(url)
+        .output()
+    {
+        if out.status.success() {
+            return Ok(());
+        }
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { "tải bản mới thất bại (curl)".into() } else { err });
+    }
     #[cfg(target_os = "windows")]
     {
         let script = format!(
-            "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
+            "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
              Invoke-WebRequest -UseBasicParsing -Uri '{}' -OutFile '{}'",
             url.replace('\'', "''"),
             dest.to_string_lossy().replace('\'', "''")
@@ -123,18 +141,7 @@ fn download_file(url: &str, dest: &PathBuf) -> Result<(), String> {
         return Ok(());
     }
     #[cfg(not(target_os = "windows"))]
-    {
-        let out = Command::new("curl")
-            .args(["-fsSL", "--max-time", "600", "-o"])
-            .arg(dest)
-            .arg(url)
-            .output()
-            .map_err(|e| format!("không chạy được curl: {e}"))?;
-        if !out.status.success() {
-            return Err("tải bản mới thất bại (curl)".into());
-        }
-        Ok(())
-    }
+    Err("không chạy được curl".into())
 }
 
 fn sha256_file(path: &PathBuf) -> Result<String, String> {
