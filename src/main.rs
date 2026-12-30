@@ -818,6 +818,7 @@ impl Default for App {
         } else {
             Modal::None
         };
+        license::spawn_background_refresh();
         Self {
             folders: Vec::new(),
             output_dir,
@@ -1778,15 +1779,26 @@ impl App {
                                     if let Some(usb_info) = &self.license.active_via_usb {
                                         ui.label(txt_b(format!("✓ Đã kích hoạt qua USB Key: {usb_info}"), 12.5, th.success));
                                     } else {
-                                        ui.label(txt_b("✓ Đã kích hoạt bản đầy đủ theo máy.", 12.5, th.success));
+                                        ui.label(txt_b("✓ Đã kích hoạt bản đầy đủ.", 12.5, th.success));
+                                    }
+                                    if let Some(days) = self.license.days_remaining() {
+                                        ui.label(txt(format!("Thời hạn sử dụng: còn {days} ngày (tự gia hạn offline 30 ngày khi có mạng)."), 11.5, th.muted));
+                                    } else {
+                                        ui.label(txt("Thời hạn sử dụng: Vĩnh viễn.", 11.5, th.muted));
+                                    }
+                                    if let Some(sk) = &self.license.short_key {
+                                        ui.horizontal(|ui| {
+                                            ui.label(txt("Mã bản quyền:", 11.5, th.muted));
+                                            ui.label(txt_b(sk.clone(), 11.5, th.info));
+                                        });
                                     }
                                 } else {
-                                    ui.label(txt("Dán key (nhiều dòng OK) hoặc chọn file mcgs-license.key:", 11.5, th.muted));
+                                    ui.label(txt("Nhập mã bản quyền (vd: MCGS-XXXX-XXXX-XXXX) hoặc chọn file .key:", 11.5, th.muted));
                                     ui.add_space(4.0);
                                     ui.add(
                                         egui::TextEdit::multiline(&mut self.key_input)
-                                            .hint_text("Dán key MCGS1... vào đây")
-                                            .desired_rows(3)
+                                            .hint_text("MCGS-XXXX-XXXX-XXXX")
+                                            .desired_rows(2)
                                             .desired_width(304.0),
                                     );
                                     ui.add_space(6.0);

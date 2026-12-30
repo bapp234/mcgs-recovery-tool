@@ -5,6 +5,17 @@ use std::path::PathBuf;
 pub const DEMO_LIMIT: u32 = 3;
 const PUBLIC_KEY_HEX: &str = include_str!("license_public_key.txt");
 
+fn license_api_url() -> String {
+    crate::obf!("https://mcgs-license.hoangsang998.workers.dev/activate")
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 #[derive(Clone, Debug)]
 pub struct UsbDriveInfo {
     pub drive: String,
@@ -18,11 +29,22 @@ pub struct LicenseState {
     pub demo_used: u32,
     pub full: bool,
     pub active_via_usb: Option<String>,
+    pub expires_unix: u64,
+    pub offline_until: u64,
+    pub short_key: Option<String>,
 }
 
 impl LicenseState {
     pub fn demo_remaining(&self) -> u32 {
         DEMO_LIMIT.saturating_sub(self.demo_used)
+    }
+
+    pub fn days_remaining(&self) -> Option<u64> {
+        if self.expires_unix == 0 {
+            return None;
+        }
+        let now = now_unix();
+        Some(self.expires_unix.saturating_sub(now) / 86400)
     }
 }
 
@@ -200,74 +222,201 @@ pub fn normalize_key(key:&str) -> String {
     key.chars().filter(|c| !c.is_whitespace() && *c!='"' && *c!='\'').collect()
 }
 
-pub fn verify_key(key:&str, expected_machine:&str) -> Result<(),String> {
-    let normalized=normalize_key(key);
-    if normalized.is_empty() { return Err("Chưa nhập key. Dán key dạng MCGS1... vào ô key rồi bấm Kích hoạt.".into()); }
+pub fn is_short_key(key: &str) -> bool {
+    let norm = normalize_key(key).to_ascii_uppercase();
+    norm.starts_with("MCGS-") && norm.len() >= 14
+}
+
+/// Kiểm tra key Ed25519 và trả về (expires_unix, offline_until, short_key).
+pub fn verify_key_meta(key: &str, expected_machine: &str) -> Result<(u64, u64, Option<String>), String> {
+    let normalized = normalize_key(key);
+    if normalized.is_empty() { return Err("Chưa nhập key. Nhập mã dạng MCGS-XXXX-XXXX-XXXX hoặc key MCGS1... rồi bấm Kích hoạt.".into()); }
     if !normalized.starts_with(&crate::obf!("MCGS1.")) {
-        return Err("Key thiếu tiền tố MCGS1. — copy lại nguyên key được cấp (bắt đầu bằng MCGS1.) rồi dán lại.".into());
+        return Err("Key thiếu tiền tố MCGS1. — kiểm tra lại mã key rồi dán lại.".into());
     }
-    let parts:Vec<&str>=normalized.split('.').collect();
-    if parts.len()!=3 {
+    let parts: Vec<&str> = normalized.split('.').collect();
+    if parts.len() != 3 {
         return Err(format!("Key bị cắt cụt hoặc thừa đoạn (có {} đoạn, cần 3 đoạn ngăn bởi dấu chấm). Copy lại nguyên key, đừng để sót phần cuối.", parts.len()));
     }
-    if parts[1].len()<20 || parts[2].len()<40 {
+    if parts[1].len() < 20 || parts[2].len() < 40 {
         return Err("Key quá ngắn, có vẻ bị cắt cụt khi copy. Copy lại nguyên key rồi dán lại.".into());
     }
-    let payload=b64url_decode(parts[1]).ok_or("Key hỏng ở đoạn giữa (payload) — có ký tự lạ, copy lại nguyên key.")?;
-    let sig_bytes=b64url_decode(parts[2]).ok_or("Key hỏng ở đoạn cuối (chữ ký) — có ký tự lạ, copy lại nguyên key.")?;
-    let pub_bytes=unhex(PUBLIC_KEY_HEX).ok_or("App chưa được build với khóa công khai")?;
-    if pub_bytes.len()!=32 || pub_bytes.iter().all(|b|*b==0) { return Err("App chưa được build với khóa công khai".into()); }
-    let vk=VerifyingKey::from_bytes(pub_bytes.as_slice().try_into().unwrap()).map_err(|_|"Khóa công khai hỏng")?;
-    let sig=Signature::from_slice(&sig_bytes).map_err(|_|"Chữ ký key hỏng")?;
-    vk.verify(&payload,&sig).map_err(|_|"Key không hợp lệ".to_string())?;
-    let v:serde_json::Value=serde_json::from_slice(&payload).map_err(|_|"Payload key hỏng")?;
-    if v["product"]!=crate::obf!("mcgs-recovery") { return Err("Key không dành cho sản phẩm này".into()); }
-    if v["machine"].as_str().unwrap_or_default().to_uppercase()!=expected_machine.to_uppercase() {
+    let payload = b64url_decode(parts[1]).ok_or("Key hỏng ở đoạn giữa (payload) — có ký tự lạ, copy lại nguyên key.")?;
+    let sig_bytes = b64url_decode(parts[2]).ok_or("Key hỏng ở đoạn cuối (chữ ký) — có ký tự lạ, copy lại nguyên key.")?;
+    let pub_bytes = unhex(PUBLIC_KEY_HEX).ok_or("App chưa được build với khóa công khai")?;
+    if pub_bytes.len() != 32 || pub_bytes.iter().all(|b| *b == 0) { return Err("App chưa được build với khóa công khai".into()); }
+    let vk = VerifyingKey::from_bytes(pub_bytes.as_slice().try_into().unwrap()).map_err(|_| "Khóa công khai hỏng")?;
+    let sig = Signature::from_slice(&sig_bytes).map_err(|_| "Chữ ký key hỏng")?;
+    vk.verify(&payload, &sig).map_err(|_| "Key không hợp lệ".to_string())?;
+    let v: serde_json::Value = serde_json::from_slice(&payload).map_err(|_| "Payload key hỏng")?;
+    if v["product"] != crate::obf!("mcgs-recovery") { return Err("Key không dành cho sản phẩm này".into()); }
+    if v["machine"].as_str().unwrap_or_default().to_uppercase() != expected_machine.to_uppercase() {
         return Err("Key không khớp mã máy này".into());
     }
-    Ok(())
+    let now = now_unix();
+    let expires_unix = v["expires_unix"].as_u64().unwrap_or(0);
+    let offline_until = v["offline_until"].as_u64().unwrap_or(0);
+    if expires_unix > 0 && now > expires_unix {
+        return Err("Bản quyền đã hết hạn sử dụng. Liên hệ người bán để gia hạn.".into());
+    }
+    if offline_until > 0 && now > offline_until {
+        return Err("Quá 30 ngày chưa kết nối mạng để xác thực. Vui lòng kết nối Internet rồi bấm Kích hoạt lại.".into());
+    }
+    let short_key = v["short_key"].as_str().map(String::from);
+    Ok((expires_unix, offline_until, short_key))
+}
+
+pub fn verify_key(key: &str, expected_machine: &str) -> Result<(), String> {
+    verify_key_meta(key, expected_machine).map(|_| ())
+}
+
+fn activate_online(short_key: &str, machine_id: &str) -> Result<String, String> {
+    let body = serde_json::json!({
+        "key": short_key.to_ascii_uppercase(),
+        "machine_id": machine_id.to_ascii_uppercase(),
+    })
+    .to_string();
+    let url = license_api_url();
+    let mut cmd = std::process::Command::new(if cfg!(target_os = "windows") { "curl.exe" } else { "curl" });
+    crate::no_window(&mut cmd);
+    let out = cmd
+        .args([
+            "-sS",
+            "-m",
+            "15",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "--data-raw",
+            &body,
+            &url,
+        ])
+        .output()
+        .map_err(|e| format!("Không gọi được curl để kích hoạt online: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("Không kết nối được máy chủ bản quyền ({err}). Kiểm tra Internet rồi thử lại."));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| format!("Phản hồi máy chủ bản quyền không hợp lệ: {}", &text[..text.len().min(120)]))?;
+    if let Some(tok) = v["token"].as_str() {
+        return Ok(tok.to_string());
+    }
+    let msg = v["error"].as_str().unwrap_or("Kích hoạt online thất bại.");
+    Err(msg.to_string())
 }
 
 pub fn load_state() -> LicenseState {
     let mid = machine_id();
     let v = read_json();
     let demo_used = v["demo_used"].as_u64().unwrap_or(0) as u32;
-    let machine_ok = v["license_key"]
-        .as_str()
-        .map(|k| verify_key(k, &mid).is_ok())
-        .unwrap_or(false)
-        || detect_beside_exe_license(&mid);
-    let active_via_usb = if machine_ok {
-        None
-    } else {
-        detect_usb_license()
-    };
-    let full = machine_ok || active_via_usb.is_some();
-    LicenseState { machine_id: mid, demo_used, full, active_via_usb }
+    let saved_short = v["short_key"].as_str().map(String::from);
+
+    if let Some(k) = v["license_key"].as_str() {
+        if let Ok((exp, off, sk)) = verify_key_meta(k, &mid) {
+            return LicenseState {
+                machine_id: mid,
+                demo_used,
+                full: true,
+                active_via_usb: None,
+                expires_unix: exp,
+                offline_until: off,
+                short_key: sk.or(saved_short),
+            };
+        }
+    }
+    if detect_beside_exe_license(&mid) {
+        return LicenseState {
+            machine_id: mid,
+            demo_used,
+            full: true,
+            active_via_usb: None,
+            expires_unix: 0,
+            offline_until: 0,
+            short_key: saved_short,
+        };
+    }
+    let active_via_usb = detect_usb_license();
+    let full = active_via_usb.is_some();
+    LicenseState {
+        machine_id: mid,
+        demo_used,
+        full,
+        active_via_usb,
+        expires_unix: 0,
+        offline_until: 0,
+        short_key: saved_short,
+    }
 }
 
-/// Kích hoạt tự động: khớp Mã máy -> lưu vào máy; khớp USB đang cắm ->
-/// tự ghi `mcgs-license.key` lên đúng ổ USB đó để cắm máy nào cũng chạy!
+/// Tự động gia hạn ngầm hạn offline 30 ngày trong thread nền khi có Internet.
+pub fn spawn_background_refresh() {
+    let v = read_json();
+    let Some(sk) = v["short_key"].as_str().map(String::from) else { return };
+    if sk.is_empty() { return; }
+    let mid = machine_id();
+    std::thread::spawn(move || {
+        if let Ok(token) = activate_online(&sk, &mid) {
+            if verify_key_meta(&token, &mid).is_ok() {
+                let mut cur = read_json();
+                cur["license_key"] = serde_json::Value::String(token);
+                cur["short_key"] = serde_json::Value::String(sk);
+                write_json(&cur);
+            }
+        }
+    });
+}
+
+/// Kích hoạt tự động:
+/// 1) Nếu là mã ngắn `MCGS-XXXX-XXXX-XXXX`: gọi server Cloudflare Workers để kích hoạt/chuyển máy.
+/// 2) Nếu là key `MCGS1...` khớp Mã máy: lưu vào máy.
+/// 3) Nếu là key `MCGS1...` khớp USB đang cắm: tự ghi `mcgs-license.key` lên ổ USB đó.
 pub fn activate(key: &str) -> Result<LicenseState, String> {
     let mut st = load_state();
     let norm = normalize_key(key);
-    if verify_key(&norm, &st.machine_id).is_ok() {
+    if is_short_key(&norm) {
+        let sk = norm.to_ascii_uppercase();
+        let token = activate_online(&sk, &st.machine_id)?;
+        let (exp, off, _) = verify_key_meta(&token, &st.machine_id)?;
         let mut v = read_json();
-        v["license_key"] = serde_json::Value::String(norm);
+        v["license_key"] = serde_json::Value::String(token);
+        v["short_key"] = serde_json::Value::String(sk.clone());
         v["demo_used"] = serde_json::json!(st.demo_used);
         write_json(&v);
         st.full = true;
+        st.expires_unix = exp;
+        st.offline_until = off;
+        st.short_key = Some(sk);
+        return Ok(st);
+    }
+    if let Ok((exp, off, sk)) = verify_key_meta(&norm, &st.machine_id) {
+        let mut v = read_json();
+        v["license_key"] = serde_json::Value::String(norm);
+        if let Some(ref s) = sk {
+            v["short_key"] = serde_json::Value::String(s.clone());
+        }
+        v["demo_used"] = serde_json::json!(st.demo_used);
+        write_json(&v);
+        st.full = true;
+        st.expires_unix = exp;
+        st.offline_until = off;
+        st.short_key = sk;
         return Ok(st);
     }
     // Thử khớp với các USB đang cắm trên máy
     for u in list_usb_drives() {
         if let Some(uid) = &u.usb_id {
-            if verify_key(&norm, uid).is_ok() {
+            if let Ok((exp, off, sk)) = verify_key_meta(&norm, uid) {
                 let key_path = PathBuf::from(format!("{}\\", u.drive)).join("mcgs-license.key");
                 std::fs::write(&key_path, &norm)
                     .map_err(|e| format!("Key hợp lệ cho USB {} nhưng không ghi được file lên USB: {e}", u.drive))?;
                 st.full = true;
                 st.active_via_usb = Some(format!("{} ({})", u.drive, uid));
+                st.expires_unix = exp;
+                st.offline_until = off;
+                st.short_key = sk;
                 return Ok(st);
             }
         }
