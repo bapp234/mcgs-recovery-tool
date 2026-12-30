@@ -371,8 +371,14 @@ fn cli(args: &[String]) -> i32 {
 }
 
 fn unique_output_dir(root: &Path, input: &Path, reserved: &mut Vec<PathBuf>) -> PathBuf {
-    let base = input.file_name().map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "backup".into());
+    let base = if input.is_file() {
+        input.file_stem()
+    } else {
+        input.file_name()
+    }
+    .map(|n| n.to_string_lossy().into_owned())
+    .filter(|n| !n.trim().is_empty())
+    .unwrap_or_else(|| "backup".into());
     let safe: String = base.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
     let safe = safe.trim().trim_end_matches('.');
     let safe = if safe.is_empty() { "backup" } else { safe };
@@ -641,13 +647,19 @@ enum ItemStatus { Waiting, Running, Done, Failed }
 #[derive(Clone)]
 struct QueueItem {
     path: String,
+    selected: bool,
     status: ItemStatus,
     out_dir: Option<PathBuf>,
     out_file: Option<PathBuf>,
 }
 
 impl QueueItem {
-    fn new(path: String) -> Self { Self { path, status: ItemStatus::Waiting, out_dir: None, out_file: None } }
+    fn new(path: String) -> Self {
+        Self { path, selected: true, status: ItemStatus::Waiting, out_dir: None, out_file: None }
+    }
+    fn is_mcp_file(&self) -> bool {
+        self.path.to_ascii_lowercase().ends_with(".mcp")
+    }
     fn name(&self) -> String {
         Path::new(&self.path).file_name().map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.trim().is_empty()).unwrap_or_else(|| self.path.clone())
@@ -859,13 +871,13 @@ impl App {
             item.status = ItemStatus::Waiting;
             item.out_dir = None;
             item.out_file = None;
-            if !Path::new(&item.path).is_dir() { missing += 1; }
+            if !Path::new(&item.path).exists() { missing += 1; }
         }
         let total = self.folders.len();
         if missing == 0 {
-            self.push_log(format!("[OK] Làm mới: {total} thư mục trong hàng đợi, tất cả còn tồn tại, trạng thái về chờ chạy."));
+            self.push_log(format!("[OK] Làm mới: {total} mục trong hàng đợi, tất cả còn tồn tại, trạng thái về chờ chạy."));
         } else {
-            self.push_log(format!("[!!] Làm mới: {total} thư mục trong hàng đợi, {missing} thư mục không còn tồn tại."));
+            self.push_log(format!("[!!] Làm mới: {total} mục trong hàng đợi, {missing} mục không còn tồn tại."));
         }
     }
 
@@ -874,6 +886,7 @@ impl App {
         self.folders.clear();
         self.log.clear();
         self.log_selected_all = false;
+        self.progress_anim = 0.0;
         self.push_log("[OK] Đã xóa hàng đợi và log.".into());
     }
 
@@ -882,7 +895,7 @@ impl App {
             return;
         }
         // Chọn nhiều thư mục cùng lúc (Ctrl/Shift trong hộp thoại),
-        // CHẠY xử lý lần lượt theo hàng đợi thứ tự đã chọn.
+        // mặc định tích chọn hết.
         if let Some(dirs) = rfd::FileDialog::new().pick_folders() {
             let mut added = 0usize;
             for d in dirs {
@@ -890,12 +903,39 @@ impl App {
                 if !self.folders.iter().any(|f| f.path == path) {
                     self.folders.push(QueueItem::new(path.clone()));
                     added += 1;
-                    self.push_log(format!("[OK] Đã chọn: {path}"));
+                    self.push_log(format!("[OK] Đã chọn thư mục: {path}"));
                 }
             }
             if added > 0 {
                 self.push_log(format!(
-                    "[OK] Hàng đợi: {} thư mục, bấm CHẠY để xử lý lần lượt.",
+                    "[OK] Hàng đợi: {} mục, bấm CHẠY để xử lý các mục đã tích chọn.",
+                    self.folders.len()
+                ));
+            }
+        }
+    }
+
+    fn choose_files(&mut self) {
+        if self.running {
+            return;
+        }
+        // Chọn 1 hoặc nhiều file .MCP lẻ để gỡ mật khẩu trực tiếp (mặc định tích chọn hết).
+        if let Some(files) = rfd::FileDialog::new()
+            .add_filter("MCGS Project (*.mcp)", &["mcp", "MCP"])
+            .pick_files()
+        {
+            let mut added = 0usize;
+            for f in files {
+                let path = f.to_string_lossy().into_owned();
+                if !self.folders.iter().any(|q| q.path == path) {
+                    self.folders.push(QueueItem::new(path.clone()));
+                    added += 1;
+                    self.push_log(format!("[OK] Đã chọn file .MCP: {path}"));
+                }
+            }
+            if added > 0 {
+                self.push_log(format!(
+                    "[OK] Hàng đợi: {} mục, bấm CHẠY để xử lý các mục đã tích chọn.",
                     self.folders.len()
                 ));
             }
@@ -931,7 +971,18 @@ impl App {
             return;
         }
         if self.folders.is_empty() {
-            self.push_log("[!!] Chưa chọn thư mục backup.".into());
+            self.push_log("[!!] Chưa chọn thư mục backup hoặc file .MCP.".into());
+            return;
+        }
+        let selected_items: Vec<(usize, String)> = self
+            .folders
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.selected)
+            .map(|(i, f)| (i, f.path.clone()))
+            .collect();
+        if selected_items.is_empty() {
+            self.push_log("[!!] Chưa tích chọn mục nào trong hàng đợi để chạy.".into());
             return;
         }
         if self.output_dir.trim().is_empty() {
@@ -942,32 +993,33 @@ impl App {
                 return;
             }
         }
-        for item in &mut self.folders {
-            item.status = ItemStatus::Waiting;
-            item.out_dir = None;
-            item.out_file = None;
+        for (idx, _) in &selected_items {
+            if let Some(item) = self.folders.get_mut(*idx) {
+                item.status = ItemStatus::Waiting;
+                item.out_dir = None;
+                item.out_file = None;
+            }
         }
-        let paths: Vec<String> = self.folders.iter().map(|f| f.path.clone()).collect();
         let out_root = PathBuf::from(&self.output_dir);
         let (tx, rx) = channel::<GuiMsg>();
         let (dtx, drx) = channel::<i32>();
         self.rx = Some(rx);
         self.done_rx = Some(drx);
         self.running = true;
+        self.progress_anim = 0.0;
         std::thread::spawn(move || {
-            // Hàng đợi: xử lý lần lượt từng thư mục, một thư mục lỗi
-            // không dừng cả hàng đợi. Demo đếm từng lượt thành công
-            // (recover_one tự chặn khi hết lượt).
-            let total = paths.len();
+            // Hàng đợi: chỉ xử lý lần lượt các mục đã tích chọn.
+            let total = selected_items.len();
             let line = |tx: &Sender<GuiMsg>, l: String| { let _ = tx.send(GuiMsg::Line(l)); };
-            line(&tx, format!("[OK] Hàng đợi {total} thư mục, chạy lần lượt."));
+            line(&tx, format!("[OK] Hàng đợi {total} mục đã chọn, chạy lần lượt."));
             let mut reserved = Vec::new();
             let mut code = 0;
             let mut ok_count = 0usize;
             let mut fail_count = 0usize;
-            for (idx, path) in paths.iter().enumerate() {
+            for (step, (idx, path)) in selected_items.iter().enumerate() {
+                let idx = *idx;
                 let _ = tx.send(GuiMsg::ItemStart(idx));
-                line(&tx, format!("[OK] [{}/{}] {}", idx + 1, total, path));
+                line(&tx, format!("[OK] [{}/{}] {}", step + 1, total, path));
                 // Quét tự động trước khi chạy, báo trong log.
                 let scan_info = std::sync::Arc::new(std::sync::Mutex::new((None::<u64>, None::<u64>)));
                 let (scan_tx, scan_rx) = channel::<String>();
@@ -988,7 +1040,7 @@ impl App {
                                 get("mode_vi"), get("objects"), get("windows"),
                                 get("controls"), get("variables")
                             )));
-                            if v["mode"] != "full" {
+                            if v["mode"] != "full" && v["mode"] != "mcp_file" {
                                 if let Some(losses) = v["losses"].as_array() {
                                     for loss in losses.iter().filter_map(|x| x.as_str()) {
                                         let _ = tx2.send(GuiMsg::Line(format!("[!!] {loss}")));
@@ -1007,7 +1059,7 @@ impl App {
                 if scan_code != 0 {
                     code = scan_code;
                     fail_count += 1;
-                    line(&tx, format!("[XX] [{}/{}] Thất bại khi quét, chuyển thư mục tiếp theo.", idx + 1, total));
+                    line(&tx, format!("[XX] [{}/{}] Thất bại khi quét, chuyển mục tiếp theo.", step + 1, total));
                     let _ = tx.send(GuiMsg::ItemDone(idx, ResultBlock {
                         success: false, out_dir: out_root.clone(), out_file: None,
                         size_bytes: None, windows, controls,
@@ -1031,10 +1083,10 @@ impl App {
                 if c != 0 {
                     code = c;
                     fail_count += 1;
-                    line(&tx, format!("[XX] [{}/{}] Thất bại (mã {c}), chuyển thư mục tiếp theo.", idx + 1, total));
+                    line(&tx, format!("[XX] [{}/{}] Thất bại (mã {c}), chuyển mục tiếp theo.", step + 1, total));
                 } else {
                     ok_count += 1;
-                    line(&tx, format!("[OK] [{}/{}] Xong.", idx + 1, total));
+                    line(&tx, format!("[OK] [{}/{}] Xong.", step + 1, total));
                 }
                 let _ = tx.send(GuiMsg::ItemDone(idx, ResultBlock {
                     success, out_dir, out_file: file_opt, size_bytes: size, windows, controls,
@@ -1157,7 +1209,7 @@ impl App {
                 return;
             }
         }
-        // Không kích hoạt phím tắt khi đang gõ key.
+        // Không kích hoạt phím tắt khi đang gõ key trong ô TextEdit.
         let typing = ctx.memory(|m| m.focused().is_some());
         if kb.pressed(ctx, &kb.menu_file) {
             self.menu = if self.menu == Menu::File { Menu::None } else { Menu::File };
@@ -1165,6 +1217,9 @@ impl App {
             self.menu = if self.menu == Menu::Activate { Menu::None } else { Menu::Activate };
         } else if kb.pressed(ctx, &kb.menu_help) {
             self.menu = if self.menu == Menu::Help { Menu::None } else { Menu::Help };
+        } else if !typing && kb.pressed(ctx, &kb.choose_file) {
+            self.menu = Menu::None;
+            self.choose_files();
         } else if !typing && kb.pressed(ctx, &kb.choose_folder) {
             self.menu = Menu::None;
             self.choose_folders();
@@ -1182,6 +1237,9 @@ impl App {
         } else if !typing && kb.pressed(ctx, &kb.clear_log) {
             self.log.clear();
             self.log_selected_all = false;
+            if !self.running {
+                self.progress_anim = 0.0;
+            }
         } else if !typing && kb.pressed(ctx, &kb.open_output) {
             self.open_output();
         }
@@ -1220,25 +1278,43 @@ impl eframe::App for App {
                         ui.set_width(side_w);
 
                         // Group 1: Thao tác chính
+                        let kb = self.keys.clone();
                         group_box(ui, &th, "Thao tác", |ui| {
                             let inner_w = ui.available_width();
-                            if folder_button(ui, &th, inner_w, !self.running).clicked() {
+                            if folder_button(ui, &th, inner_w, !self.running)
+                                .on_hover_text(format!("Chọn thư mục backup ({})", keybindings::KeyBindings::label(&kb.choose_folder)))
+                                .clicked()
+                            {
                                 self.choose_folders();
                             }
                             ui.add_space(6.0);
-                            if run_button(ui, &th, inner_w, !self.running).clicked() {
-                                self.progress_anim = 0.0;
+                            if file_mcp_button(ui, &th, inner_w, !self.running)
+                                .on_hover_text(format!("Chọn file .MCP lẻ để gỡ mật khẩu ({})", keybindings::KeyBindings::label(&kb.choose_file)))
+                                .clicked()
+                            {
+                                self.choose_files();
+                            }
+                            ui.add_space(6.0);
+                            if run_button(ui, &th, inner_w, !self.running)
+                                .on_hover_text(format!("Chạy các mục đã tích chọn ({})", keybindings::KeyBindings::label(&kb.run)))
+                                .clicked()
+                            {
                                 self.spawn_run();
                             }
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let half_w = (inner_w - 6.0) / 2.0;
-                                if side_button(ui, &th, half_w, "↻ Làm mới", !self.running).clicked() {
+                                if side_button(ui, &th, half_w, "↻ Làm mới", !self.running)
+                                    .on_hover_text(format!("Làm mới hàng đợi ({})", keybindings::KeyBindings::label(&kb.refresh)))
+                                    .clicked()
+                                {
                                     self.refresh_queue();
                                 }
-                                if side_button(ui, &th, half_w, "✕ Clear", !self.running).clicked() {
-                                    self.progress_anim = 0.0;
+                                if side_button(ui, &th, half_w, "✕ Clear", !self.running)
+                                    .on_hover_text(format!("Xóa toàn bộ hàng đợi và log ({})", keybindings::KeyBindings::label(&kb.clear_all)))
+                                    .clicked()
+                                {
                                     self.clear_all();
                                 }
                             });
@@ -1515,6 +1591,26 @@ impl App {
                                     close = true;
                                     self.choose_folders();
                                 }
+                                if self.menu_item(
+                                    ui,
+                                    th,
+                                    "Chọn file .MCP lẻ…",
+                                    &keybindings::KeyBindings::label(&kb.choose_file),
+                                    !self.running,
+                                ) {
+                                    close = true;
+                                    self.choose_files();
+                                }
+                                if self.menu_item(
+                                    ui,
+                                    th,
+                                    "Chạy mục đã tích chọn",
+                                    &keybindings::KeyBindings::label(&kb.run),
+                                    !self.running,
+                                ) {
+                                    close = true;
+                                    self.spawn_run();
+                                }
                                 let out_label = if self.output_dir.is_empty() {
                                     "Thư mục xuất…".to_string()
                                 } else {
@@ -1667,6 +1763,10 @@ impl App {
     }
 
     fn queue_view(&mut self, ui: &mut egui::Ui, th: &Theme) {
+        let total = self.folders.len();
+        let selected_count = self.folders.iter().filter(|f| f.selected).count();
+        let mut remove_idx: Option<usize> = None;
+
         egui::Frame::none()
             .fill(th.panel)
             .stroke(Stroke::new(1.0_f32, th.border))
@@ -1676,11 +1776,23 @@ impl App {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(txt_b("Hàng đợi xử lý", 13.0, th.text));
+                    if total > 0 {
+                        ui.add_space(6.0);
+                        let mut all_selected = selected_count == total;
+                        if ui
+                            .add_enabled(!self.running, egui::Checkbox::new(&mut all_selected, txt("Chọn tất cả", 11.5, th.muted)))
+                            .changed()
+                        {
+                            for item in &mut self.folders {
+                                item.selected = all_selected;
+                            }
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         pill_badge(
                             ui,
-                            &format!("{} thư mục", self.folders.len()),
-                            th.muted,
+                            &format!("Đã chọn {selected_count}/{total}"),
+                            if selected_count > 0 { th.accent } else { th.muted },
                             th.panel_alt,
                             th.border,
                         );
@@ -1697,7 +1809,7 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.label(txt(
-                                "Hàng đợi trống — bấm \"Chọn thư mục\" bên trái (chọn nhiều bằng Ctrl/Shift).",
+                                "Hàng đợi trống — bấm \"Chọn thư mục\" (Ctrl+O) hoặc \"Chọn file .MCP\" (Ctrl+Shift+O).",
                                 12.5,
                                 th.muted,
                             ));
@@ -1705,32 +1817,59 @@ impl App {
                     return;
                 }
 
-                let rows = self.folders.len().min(4);
+                let rows = self.folders.len().min(5);
                 egui::ScrollArea::vertical()
                     .id_salt("queue_scroll")
                     .max_height(rows as f32 * 40.0 + 6.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for item in &self.folders {
+                        for (idx, item) in self.folders.iter_mut().enumerate() {
                             let (accent, badge_bg, status_label) = match item.status {
-                                ItemStatus::Waiting => (th.muted, th.panel_alt, "Chờ chạy"),
+                                ItemStatus::Waiting => (
+                                    if item.selected { th.muted } else { th.border_strong },
+                                    th.panel_alt,
+                                    if item.selected { "Chờ chạy" } else { "Bỏ qua" },
+                                ),
                                 ItemStatus::Running => (th.accent, th.warning_bg, "Đang chạy…"),
                                 ItemStatus::Done => (th.success, th.success_bg, "✓ Xong"),
                                 ItemStatus::Failed => (th.danger, th.danger_bg, "✕ Lỗi"),
                             };
+                            let is_mcp = item.is_mcp_file();
                             let row_resp = egui::Frame::none()
                                 .fill(th.panel_alt)
                                 .stroke(Stroke::new(1.0_f32, th.border))
                                 .rounding(Rounding::same(4.0))
-                                .inner_margin(Margin { left: 12.0, right: 10.0, top: 7.0, bottom: 7.0 })
+                                .inner_margin(Margin { left: 10.0, right: 8.0, top: 6.0, bottom: 6.0 })
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        ui.label(txt_b(item.name(), 12.5, th.text))
+                                        ui.add_enabled(!self.running, egui::Checkbox::new(&mut item.selected, ""));
+                                        pill_badge(
+                                            ui,
+                                            if is_mcp { ".MCP" } else { "Backup" },
+                                            if is_mcp { th.info } else { th.muted },
+                                            th.panel,
+                                            th.border,
+                                        );
+                                        let name_color = if item.selected { th.text } else { th.muted };
+                                        ui.label(txt_b(item.name(), 12.5, name_color))
                                             .on_hover_text(item.path.clone());
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
+                                                let del_btn = egui::Button::new(txt("✕", 11.5, if !self.running { th.danger } else { th.muted }))
+                                                    .fill(Color32::TRANSPARENT)
+                                                    .stroke(Stroke::new(1.0_f32, th.border))
+                                                    .rounding(Rounding::same(4.0))
+                                                    .min_size(Vec2::new(22.0, 22.0));
+                                                if ui
+                                                    .add_enabled(!self.running, del_btn)
+                                                    .on_hover_text("Xóa mục này khỏi hàng đợi")
+                                                    .clicked()
+                                                {
+                                                    remove_idx = Some(idx);
+                                                }
+                                                ui.add_space(4.0);
                                                 pill_badge(
                                                     ui,
                                                     status_label,
@@ -1742,7 +1881,7 @@ impl App {
                                                     if let Some(f) = &item.out_file {
                                                         ui.add_space(6.0);
                                                         ui.label(txt(
-                                                            shorten_path(&f.to_string_lossy(), 42),
+                                                            shorten_path(&f.to_string_lossy(), 36),
                                                             11.5,
                                                             th.info,
                                                         ))
@@ -1763,18 +1902,28 @@ impl App {
                         }
                     });
             });
+
+        if let Some(idx) = remove_idx {
+            if idx < self.folders.len() {
+                let removed = self.folders.remove(idx);
+                self.push_log(format!("[OK] Đã xóa khỏi hàng đợi: {}", removed.name()));
+                if self.folders.is_empty() && !self.running {
+                    self.progress_anim = 0.0;
+                }
+            }
+        }
     }
 
     fn log_view(&mut self, ui: &mut egui::Ui, th: &Theme) {
         // Khu vực Tiến độ & Kết quả: chỉ hiển thị thanh tiến độ chạy đến 100%
         // rồi trả về thẻ KẾT QUẢ kèm 2 nút mở thư mục / mở file .MCP.
-        let total = self.folders.len();
+        let total = self.folders.iter().filter(|f| f.selected).count();
         let finished = self
             .folders
             .iter()
-            .filter(|f| matches!(f.status, ItemStatus::Done | ItemStatus::Failed))
+            .filter(|f| f.selected && matches!(f.status, ItemStatus::Done | ItemStatus::Failed))
             .count();
-        let has_failed = self.folders.iter().any(|f| f.status == ItemStatus::Failed);
+        let has_failed = self.folders.iter().any(|f| f.selected && f.status == ItemStatus::Failed);
         let running_item = self.folders.iter().find(|f| f.status == ItemStatus::Running);
         let has_results = self.log.iter().any(|e| matches!(e, LogEntry::Result(_)));
 
@@ -2274,6 +2423,41 @@ fn folder_button(ui: &mut egui::Ui, th: &Theme, width: f32, enabled: bool) -> eg
         egui::Align2::LEFT_CENTER,
         "Chọn thư mục",
         FontId::new(13.5, FontFamily::Name("bold".into())),
+        if enabled { th.text } else { th.muted },
+    );
+    resp
+}
+
+/// Nút Chọn file .MCP lẻ (gỡ mật khẩu trực tiếp) với icon tài liệu vẽ tay.
+fn file_mcp_button(ui: &mut egui::Ui, th: &Theme, width: f32, enabled: bool) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(width, 36.0), egui::Sense::click());
+    let p = ui.painter();
+    let fill = if resp.hovered() && enabled {
+        th.hover_bg
+    } else {
+        th.panel_alt
+    };
+    p.rect_filled(rect, Rounding::same(4.0), fill);
+    p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, th.border_strong));
+    let label_w = 122.0;
+    let icon_x = rect.center().x - label_w / 2.0;
+    let cy = rect.center().y;
+    let doc = Rect::from_min_size(Pos2::new(icon_x + 2.0, cy - 8.0), Vec2::new(14.0, 16.0));
+    p.rect_filled(doc, Rounding::same(2.0), th.info);
+    p.line_segment(
+        [Pos2::new(icon_x + 5.0, cy - 2.0), Pos2::new(icon_x + 13.0, cy - 2.0)],
+        Stroke::new(1.4_f32, Color32::WHITE),
+    );
+    p.line_segment(
+        [Pos2::new(icon_x + 5.0, cy + 2.5), Pos2::new(icon_x + 11.0, cy + 2.5)],
+        Stroke::new(1.4_f32, Color32::WHITE),
+    );
+    p.text(
+        Pos2::new(icon_x + 24.0, cy),
+        egui::Align2::LEFT_CENTER,
+        "Chọn file .MCP",
+        FontId::new(13.0, FontFamily::Name("bold".into())),
         if enabled { th.text } else { th.muted },
     );
     resp

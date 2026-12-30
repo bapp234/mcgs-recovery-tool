@@ -199,7 +199,24 @@ def stats_from_objects(objects):
 def scan(root):
     root = Path(root)
     if not root.exists():
-        raise SystemExit(f"Thư mục không tồn tại: {root}")
+        raise SystemExit(f"Đường dẫn không tồn tại: {root}")
+    if root.is_file() and root.suffix.lower() == ".mcp":
+        locked = project_looks_locked(root.read_bytes())
+        return {
+            "input": str(root),
+            "bk_found": False,
+            "mode": "mcp_file",
+            "mode_vi": "File .MCP lẻ (có mật khẩu)" if locked else
+                       "File .MCP lẻ (không khóa mật khẩu)",
+            "pair_dir": None,
+            "objects_dir": None,
+            "objects": None,
+            "windows": None,
+            "controls": None,
+            "variables": None,
+            "window_names": [],
+            "losses": [],
+        }
     bk = find_bk(root)
     pair = find_pair(root)
     objects = objects_dir_of(root)
@@ -514,7 +531,7 @@ def reset_project_password(mcp_bytes, out_mcp, runtime_accessright=None,
             return jet_pw, stats
         log(f"Gỡ mật khẩu project: header khôi phục "
             f"{stats['headers']}, Stgy {stats['stgy']}, ACCESSRIGHT "
-            f"{'đã khôi phục từ runtime' if stats['accessright'] else 'không mã hóa'}, "
+            f"{'đã gỡ khóa' if stats['accessright'] else 'không mã hóa'}, "
             f"VERSION row {'đã xóa' if stats['version_row'] else 'không có'}")
         # Blobs to binary_file to keep JSON small; preserve autonumber.
         for table, defn in seed.items():
@@ -559,7 +576,31 @@ def recover(root, out_mcp, report, replace_plugins=False,
     out_mcp.parent.mkdir(parents=True, exist_ok=True)
     extra = []
     plugin_replaced = plugin_kept = None
-    if info["mode"] == "full":
+    if info["mode"] == "mcp_file":
+        data = root.read_bytes()
+        if reset_password:
+            log("Tự kiểm tra và gỡ mật khẩu file .MCP lẻ...")
+            jet_pw, stats = reset_project_password(
+                data, out_mcp,
+                runtime_accessright=None,
+                only_if_locked=True)
+            extra.append(
+                ("- **Đã gỡ mật khẩu mở project trên file .MCP lẻ**: "
+                 if stats["was_locked"] or jet_pw else
+                 "- Tự kiểm tra mật khẩu mở project: ")
+                + (f"khôi phục {stats['headers']} header cửa sổ/thiết bị, "
+                   f"{stats['stgy']} header chiến lược, gỡ ACCESSRIGHT mã hóa "
+                   "và xóa dấu VERSION; " if stats["was_locked"] else
+                   "không phát hiện mã hóa mật khẩu project; ")
+                + ("có mật khẩu database Jet và đã bỏ; " if jet_pw
+                   else "không phát hiện mật khẩu database Jet; ")
+                + "toàn bộ cửa sổ, dữ liệu, biến, chiến lược và tài khoản "
+                  "runtime (SecurityUser) giữ nguyên.")
+        else:
+            out_mcp.write_bytes(data)
+            log(f"Đã sao chép {root.name} -> {out_mcp} ({len(data)} byte)")
+        extra.append(f"- Nguồn: file .MCP lẻ `{root.name}`.")
+    elif info["mode"] == "full":
         bk = find_bk(root)
         data = expand_mcgszipe(bk.read_bytes())
         if reset_password:

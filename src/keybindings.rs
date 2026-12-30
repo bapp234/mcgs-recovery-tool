@@ -92,6 +92,7 @@ fn key_label(key: egui::Key) -> String {
 #[derive(Clone, Debug)]
 pub struct KeyBindings {
     pub choose_folder: Vec<Binding>,
+    pub choose_file: Vec<Binding>,
     pub run: Vec<Binding>,
     pub menu_file: Vec<Binding>,
     pub menu_activate: Vec<Binding>,
@@ -109,6 +110,7 @@ impl Default for KeyBindings {
         let p = |s: &str| Binding::parse(s).into_iter().collect::<Vec<_>>();
         Self {
             choose_folder: p("Ctrl+O"),
+            choose_file: p("Ctrl+Shift+O"),
             run: vec![Binding::parse("F5").unwrap(), Binding::parse("Ctrl+Enter").unwrap()],
             menu_file: p("Alt+F"),
             menu_activate: p("Alt+K"),
@@ -140,6 +142,7 @@ pub fn config_path() -> PathBuf {
 const DEFAULT_JSON: &str = r#"{
   "_huong_dan": "Sua phim tat tai day. Dinh dang: Ctrl/Alt/Shift + phim (A-Z, 0-9, F1-F12, Enter, Esc, Space...). Mot action nhan 1 chuoi hoac mang chuoi. Khoi dong lai tool de ap dung.",
   "choose_folder": "Ctrl+O",
+  "choose_file": "Ctrl+Shift+O",
   "run": ["F5", "Ctrl+Enter"],
   "menu_file": "Alt+F",
   "menu_activate": "Alt+K",
@@ -202,6 +205,7 @@ pub fn load() -> (KeyBindings, Option<String>) {
         }
     };
     apply("choose_folder", &mut kb.choose_folder, &mut bad);
+    apply("choose_file", &mut kb.choose_file, &mut bad);
     apply("run", &mut kb.run, &mut bad);
     apply("menu_file", &mut kb.menu_file, &mut bad);
     apply("menu_activate", &mut kb.menu_activate, &mut bad);
@@ -243,6 +247,7 @@ mod tests {
     fn defaults_match_spec() {
         let kb = KeyBindings::default();
         assert_eq!(KeyBindings::label(&kb.choose_folder), "Ctrl+O");
+        assert_eq!(KeyBindings::label(&kb.choose_file), "Ctrl+Shift+O");
         assert_eq!(kb.run.len(), 2);
         assert_eq!(KeyBindings::label(&kb.menu_file), "Alt+F");
         assert_eq!(KeyBindings::label(&kb.menu_activate), "Alt+K");
