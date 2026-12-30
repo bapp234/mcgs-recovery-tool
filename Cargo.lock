@@ -1861,7 +1861,7 @@ dependencies = [
 
 [[package]]
 name = "mcgs-recovery-tool"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "ed25519-dalek",
  "eframe",

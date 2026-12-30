@@ -36,6 +36,38 @@ const REQUIRED: &[&str] = &[
     "外挂版本构件/配方构件/DrawRecipe.ui",
 ];
 
+/// Bộ driver PLC đóng kèm (H3U, H5U, OPC UA): (đường dẫn dưới `Program\Drivers`, nội dung).
+const DRIVER_FILES: &[(&str, &[u8])] = &[
+    ("PLC/汇川/汇川H3U以太网/h3u_modbustcp.dll",
+     include_bytes!("../assets/drivers/PLC/汇川/汇川H3U以太网/h3u_modbustcp.dll")),
+    ("PLC/汇川/汇川H3U以太网/h3u_modbustcp.ui",
+     include_bytes!("../assets/drivers/PLC/汇川/汇川H3U以太网/h3u_modbustcp.ui")),
+    ("PLC/汇川/汇川H3U以太网/libh3u_modbustcp_armv5.so",
+     include_bytes!("../assets/drivers/PLC/汇川/汇川H3U以太网/libh3u_modbustcp_armv5.so")),
+    ("PLC/汇川/汇川H3U以太网/libh3u_modbustcp_armv7.so",
+     include_bytes!("../assets/drivers/PLC/汇川/汇川H3U以太网/libh3u_modbustcp_armv7.so")),
+    ("PLC/Inovance/H5U/H5U_MODBUSTCP.dll",
+     include_bytes!("../assets/drivers/PLC/Inovance/H5U/H5U_MODBUSTCP.dll")),
+    ("PLC/Inovance/H5U/H5U_MODBUSTCP.ui",
+     include_bytes!("../assets/drivers/PLC/Inovance/H5U/H5U_MODBUSTCP.ui")),
+    ("PLC/Inovance/H5U/libH5U_MODBUSTCP_armv5.so",
+     include_bytes!("../assets/drivers/PLC/Inovance/H5U/libH5U_MODBUSTCP_armv5.so")),
+    ("PLC/Inovance/H5U/libH5U_MODBUSTCP_armv7.so",
+     include_bytes!("../assets/drivers/PLC/Inovance/H5U/libH5U_MODBUSTCP_armv7.so")),
+    ("PLC/OPCUA/opcuaserver.dll",
+     include_bytes!("../assets/drivers/PLC/OPCUA/opcuaserver.dll")),
+    ("PLC/OPCUA/OpcuaServer.ui",
+     include_bytes!("../assets/drivers/PLC/OPCUA/OpcuaServer.ui")),
+    ("PLC/OPCUA/libopcuaserver_armv5.so",
+     include_bytes!("../assets/drivers/PLC/OPCUA/libopcuaserver_armv5.so")),
+    ("PLC/OPCUA/libopcuaserver_armv7.so",
+     include_bytes!("../assets/drivers/PLC/OPCUA/libopcuaserver_armv7.so")),
+    ("PLC/OPCUA/opcuaserver_armv5.map",
+     include_bytes!("../assets/drivers/PLC/OPCUA/opcuaserver_armv5.map")),
+    ("PLC/OPCUA/opcuaserver_armv7.map",
+     include_bytes!("../assets/drivers/PLC/OPCUA/opcuaserver_armv7.map")),
+];
+
 static DONE: OnceLock<Vec<String>> = OnceLock::new();
 
 /// Chạy kiểm tra/bổ sung component + cảnh báo locale đúng 1 lần mỗi
@@ -107,6 +139,7 @@ fn run(log: &mut dyn FnMut(String)) {
     }
     for program in &installs {
         install_into(program, log);
+        install_drivers_into(program, log);
     }
     check_locale(log);
 }
@@ -252,6 +285,50 @@ fn install_into(program: &Path, log: &mut dyn FnMut(String)) {
             disp(&activex)
         ));
     }
+}
+
+/// Bổ sung driver PLC (H3U/H5U/OPC UA) còn thiếu vào `<Program>\Drivers`, không ghi đè.
+#[cfg(target_os = "windows")]
+fn install_drivers_into(program: &Path, log: &mut dyn FnMut(String)) {
+    let drivers = program.join("Drivers");
+    let missing: Vec<&str> = DRIVER_FILES
+        .iter()
+        .map(|(rel, _)| *rel)
+        .filter(|rel| !drivers.join(rel).exists())
+        .collect();
+    if missing.is_empty() {
+        log(format!(
+            "[OK] Driver PLC bổ sung (H3U/H5U/OPC UA): đã đủ trong {}.",
+            disp(&drivers)
+        ));
+        return;
+    }
+    let mut copied = 0usize;
+    for (rel, bytes) in DRIVER_FILES {
+        let dest = drivers.join(rel);
+        if dest.exists() {
+            continue;
+        }
+        let res = dest
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .and_then(|()| std::fs::write(&dest, bytes));
+        match res {
+            Ok(()) => copied += 1,
+            Err(e) => {
+                log(format!(
+                    "CẢNH BÁO: không chép được driver {} ({e}). Hãy đóng McgsPro và chạy tool bằng quyền quản trị (Run as administrator).",
+                    disp(&dest)
+                ));
+                return;
+            }
+        }
+    }
+    log(format!(
+        "[OK] Đã bổ sung {copied} file driver PLC (H3U/H5U/OPC UA) vào {}.",
+        disp(&drivers)
+    ));
 }
 
 /// Locale hệ thống (non-Unicode) phải là zh-CN (codepage 936) thì

@@ -76,5 +76,89 @@
   "b64": "DrawButtonKeycode.ui.b64",
   "sha256": "a8806912a157fc721335abf451b8d35e21c33d02fe55c3db52203300edcacef9",
   "bytes": 193536
+ },
+ {
+  "path": "assets/drivers/PLC/汇川/汇川H3U以太网/h3u_modbustcp.dll",
+  "b64": "h3u_modbustcp.dll.b64",
+  "sha256": "5d17bafdd851d6d5953bca964b46575b5ac91b7a473fd6fa8b54964da420e10a",
+  "bytes": 300032
+ },
+ {
+  "path": "assets/drivers/PLC/汇川/汇川H3U以太网/h3u_modbustcp.ui",
+  "b64": "h3u_modbustcp.ui.b64",
+  "sha256": "45d938887bf239c932a29ab247adb0598942b03b4614b081dafcceefe183ad67",
+  "bytes": 143360
+ },
+ {
+  "path": "assets/drivers/PLC/汇川/汇川H3U以太网/libh3u_modbustcp_armv5.so",
+  "b64": "libh3u_modbustcp_armv5.so.b64",
+  "sha256": "5aca9aad4a1aa775a3dfae4b3f13b3f92e88b49c2ea9bea8c94cb10886e4a10e",
+  "bytes": 281932
+ },
+ {
+  "path": "assets/drivers/PLC/汇川/汇川H3U以太网/libh3u_modbustcp_armv7.so",
+  "b64": "libh3u_modbustcp_armv7.so.b64",
+  "sha256": "895f45e3a88851e0dca14156573bddbeaf7f007e8d2316a66d1fc0e16798d802",
+  "bytes": 228148
+ },
+ {
+  "path": "assets/drivers/PLC/Inovance/H5U/H5U_MODBUSTCP.dll",
+  "b64": "H5U_MODBUSTCP.dll.b64",
+  "sha256": "ad8af9f54136c71a2c9619c19e6f8a37c5967e083c303a69ab16f367f7a83625",
+  "bytes": 238080
+ },
+ {
+  "path": "assets/drivers/PLC/Inovance/H5U/H5U_MODBUSTCP.ui",
+  "b64": "H5U_MODBUSTCP.ui.b64",
+  "sha256": "b61665a50f428d1bc7d7fa1a7aa98b7c86a5795bee5d2d77db57f00f52fe1c8f",
+  "bytes": 437760
+ },
+ {
+  "path": "assets/drivers/PLC/Inovance/H5U/libH5U_MODBUSTCP_armv5.so",
+  "b64": "libH5U_MODBUSTCP_armv5.so.b64",
+  "sha256": "c438ea6792098c5b8ba9f4a09d1822689c3a49fa68bce4d8a999093d995d93e8",
+  "bytes": 172476
+ },
+ {
+  "path": "assets/drivers/PLC/Inovance/H5U/libH5U_MODBUSTCP_armv7.so",
+  "b64": "libH5U_MODBUSTCP_armv7.so.b64",
+  "sha256": "b9ca1d22517adb3658e4e3355c6401eda80b7bb431b0a139c3e465c35ef266a1",
+  "bytes": 160060
+ },
+ {
+  "path": "assets/drivers/PLC/OPCUA/opcuaserver.dll",
+  "b64": "opcuaserver.dll.b64",
+  "sha256": "af9cb3ba163098c5a776a53ca4f562da80f4226f9b8261c5e4447c8505d85948",
+  "bytes": 3137536
+ },
+ {
+  "path": "assets/drivers/PLC/OPCUA/OpcuaServer.ui",
+  "b64": "OpcuaServer.ui.b64",
+  "sha256": "a3b2c7373b390f1be9e5c6a13152ffb42751d44b625735ba87bcbfb4edc413ed",
+  "bytes": 386560
+ },
+ {
+  "path": "assets/drivers/PLC/OPCUA/libopcuaserver_armv5.so",
+  "b64": "libopcuaserver_armv5.so.b64",
+  "sha256": "f2eb1bf9f7cfefa99a32baa2f65b56eb0508dac8b36a3953f7cd9fb252a113b8",
+  "bytes": 706608
+ },
+ {
+  "path": "assets/drivers/PLC/OPCUA/libopcuaserver_armv7.so",
+  "b64": "libopcuaserver_armv7.so.b64",
+  "sha256": "a3708e02fce119dffe9202f6d5d9c710b5298c79fd65185d777cdc4d48d44f23",
+  "bytes": 629672
+ },
+ {
+  "path": "assets/drivers/PLC/OPCUA/opcuaserver_armv5.map",
+  "b64": "opcuaserver_armv5.map.b64",
+  "sha256": "ffe18135093b0b90d43819411c2b9fb8695e993b2cca56324d239bfacf44c36b",
+  "bytes": 143842
+ },
+ {
+  "path": "assets/drivers/PLC/OPCUA/opcuaserver_armv7.map",
+  "b64": "opcuaserver_armv7.map.b64",
+  "sha256": "84c9dc1d34fbba05c7bd7cb667781b15c116194ca214eb9c6959b991331d8054",
+  "bytes": 206321
  }
 ]
