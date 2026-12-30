@@ -86,8 +86,98 @@ PLUGIN_REGISTRY = {
     "DrawRecipe": (256, "配方构件"),
 }
 
+PLUGIN_MAX_VERSION = {
+    "AlarmScrollBar": "3.31",
+    "AlarmTableView": "3.32",
+    "DrawRecipe": "3.32",
+}
+PLUGIN_MAX_CORE_DOUBLE = 3.316184
+
 FONT_DESCRIPTOR = re.compile(
     rb"\x00\x02\x00\x00\x00\x00\x00\x00\x00(....)\x01\x00\x00\x00....", re.S)
+
+
+def _clamp_plugin_version(plugin, version):
+    max_ver = PLUGIN_MAX_VERSION.get(plugin)
+    if not max_ver:
+        return version
+    cur_tuple = tuple(int(x) for x in re.findall(r"\d+", version))
+    max_tuple = tuple(int(x) for x in re.findall(r"\d+", max_ver))
+    if cur_tuple and max_tuple and cur_tuple > max_tuple:
+        return max_ver
+    return version
+
+
+def _clamp_core_version(core):
+    if len(core) < 8:
+        return core
+    ver_d = struct.unpack_from("<d", core, 0)[0]
+    if PLUGIN_MAX_CORE_DOUBLE < ver_d < 10.0:
+        return struct.pack("<d", PLUGIN_MAX_CORE_DOUBLE) + core[8:]
+    return core
+
+
+def _find_font_descriptors(plugin, core, fonts):
+    """Return [(start, end, font_id), ...] for N>=2 or 1-language plugin cores."""
+    known_fonts = set(DEFAULT_FONTS) | set((fonts or {}).keys())
+
+    # 1. N == 2 languages (byte-identical to 3.3.6 sample)
+    matches = [
+        (m.start(), m.end(), struct.unpack("<I", m.group(1))[0])
+        for m in FONT_DESCRIPTOR.finditer(core)
+    ]
+    if matches:
+        return matches
+
+    # 2. N >= 3 languages: \x00 <N:u32> (0, f0) (1, f1) ... (N-1, f_{N-1})
+    for m in re.finditer(rb"\x00([\x03-\x10]\x00\x00\x00)\x00\x00\x00\x00(....)", core, re.S):
+        n_lang = struct.unpack("<I", m.group(1))[0]
+        f0 = struct.unpack("<I", m.group(2))[0]
+        span = 5 + n_lang * 8
+        if f0 not in known_fonts or m.start() + span > len(core):
+            continue
+        ok = True
+        for i in range(n_lang):
+            lang_idx = struct.unpack_from("<I", core, m.start() + 5 + i * 8)[0]
+            if lang_idx != i:
+                ok = False
+                break
+        if ok:
+            res = [(m.start(), m.start() + span, f0)]
+            pos = m.start() + span
+            for m2 in re.finditer(rb"\x00([\x03-\x10]\x00\x00\x00)\x00\x00\x00\x00(....)", core[pos:], re.S):
+                n2 = struct.unpack("<I", m2.group(1))[0]
+                f_next = struct.unpack("<I", m2.group(2))[0]
+                span2 = 5 + n2 * 8
+                if n2 == n_lang and f_next in known_fonts and pos + m2.start() + span2 <= len(core):
+                    if all(struct.unpack_from("<I", core, pos + m2.start() + 5 + i * 8)[0] == i for i in range(n2)):
+                        res.append((pos + m2.start(), pos + m2.start() + span2, f_next))
+            return res
+
+    # 3. N == 1 language (13 bytes: \x00\x01\x00\x00\x00\x00\x00\x00\x00<f0:u32>)
+    sig1 = b"\x00\x01\x00\x00\x00\x00\x00\x00\x00"
+    if plugin == "AlarmScrollBar" and len(core) >= 41:
+        vlen = struct.unpack_from("<I", core, 37)[0]
+        off = 41 + vlen + 5
+        if off + 13 <= len(core) and core[off:off + 9] == sig1:
+            fid = struct.unpack_from("<I", core, off + 9)[0]
+            if fid in known_fonts:
+                return [(off, off + 13, fid)]
+    elif plugin == "AlarmTableView":
+        for m in re.finditer(re.escape(sig1) + rb"(....)" + re.escape(sig1) + rb"(....)", core, re.S):
+            f1 = struct.unpack("<I", m.group(1))[0]
+            f2 = struct.unpack("<I", m.group(2))[0]
+            if f1 in known_fonts and f2 in known_fonts:
+                s = m.start()
+                return [(s, s + 13, f1), (s + 13, s + 26, f2)]
+    elif plugin == "DrawRecipe":
+        for m in re.finditer(re.escape(sig1) + rb"(....)\x00\x00\x00\x00" + re.escape(sig1) + rb"(....)", core, re.S):
+            f1 = struct.unpack("<I", m.group(1))[0]
+            f2 = struct.unpack("<I", m.group(2))[0]
+            if f1 in known_fonts and f2 in known_fonts:
+                s = m.start()
+                return [(s, s + 13, f1), (s + 17, s + 30, f2)]
+    return []
 
 
 class UnsupportedMisc(ValueError):
@@ -226,16 +316,16 @@ def convert_plugin(payload, fonts=None, registry=None):
             "and link style are not in the runtime payload; add it to the "
             "registry from the target machine's ActiveX tree")
     style1, category = registry[plugin]
-    core = c.take(c.u32())
+    version = _clamp_plugin_version(plugin, version)
+    core = _clamp_core_version(c.take(c.u32()))
     if c.pos != len(payload):
         raise UnsupportedPlugin(f"plugin {plugin}: {len(payload) - c.pos} trailing bytes")
     out_core = bytearray()
     pos = 0
-    for match in FONT_DESCRIPTOR.finditer(core):
-        font_id = struct.unpack("<I", match.group(1))[0]
-        out_core += core[pos:match.start()]
+    for start, end, font_id in _find_font_descriptors(plugin, core, fonts):
+        out_core += core[pos:start]
         out_core += plugin_font_block(font_id, fonts) + b"\x04\x00\x00\x00"
-        pos = match.end()
+        pos = end
     out_core += core[pos:]
     editor_path = f"@\\ActiveX\\外挂版本构件\\{category}\\{plugin}.ui#{label}[{version}]"
     out = envelope(0x503d, (style1, 0), rect_pen_brush, base, name, meta16)

@@ -297,14 +297,21 @@ def picture_segment(pic, slot):
     if not pic:
         return struct.pack("<3I", 3, 0, 0) if slot == "main" else b""
     if pic[:2] == b"VE":
-        return _vect_segment(pic, slot)
+        if b"VS" not in pic:
+            # McgsPro 3.5.x vector primitives (no embedded SVG 'VS') cannot be
+            # packed as 3.3.6 SVG thumbnails; keep button/actions intact.
+            return struct.pack("<3I", 3, 0, 0) if slot == "main" else b""
+        try:
+            return _vect_segment(pic, slot)
+        except ValueError:
+            return struct.pack("<3I", 3, 0, 0) if slot == "main" else b""
     w, h = _image_dims(pic)
     return struct.pack("<4I", 2, w, h, len(pic)) + pic
 
 
 # ------------------------------------------------------------------ button
 
-def parse_button_runtime(payload):
+def parse_button_runtime(payload, pictures=None):
     d = _parse_common(payload)
     c = d["cursor"]
     d["meta16"] = c.take(16)
@@ -328,7 +335,11 @@ def parse_button_runtime(payload):
     d["caption"] = c.text()
     d["align"] = [c.u32(), c.u32()]
     piclen = c.u32()
-    d["pic"] = c.take(piclen) if piclen else b""
+    if piclen == 1:
+        pname = c.text()
+        d["pic"] = (pictures or {}).get(pname, b"") if pname else b""
+    else:
+        d["pic"] = c.take(piclen) if piclen else b""
     c.take(1)
     d["font_pairs"] = _parse_font_descriptor(c)
     d["action_words"] = [c.u32(), c.u32()]
@@ -347,7 +358,11 @@ def parse_button_runtime(payload):
     c.take(1)
     d["props_font_pairs"] = _parse_font_descriptor(c)
     ppiclen = c.u32()
-    d["props_pic"] = c.take(ppiclen) if ppiclen else b""
+    if ppiclen == 1:
+        ppname = c.text()
+        d["props_pic"] = (pictures or {}).get(ppname, b"") if ppname else b""
+    else:
+        d["props_pic"] = c.take(ppiclen) if ppiclen else b""
     d["paw"] = [c.u32(), c.u32()]
     d["down"] = c.text()
     d["up"] = c.text() if ppiclen else ""
@@ -419,12 +434,25 @@ def _event_section(event, meta_word3=b"\x01\x01\x00\x00"):
             + editor_text(script) + b"\x00\x00")
 
 
-def rebuild_button(payload, fonts=None):
-    d = parse_button_runtime(payload)
-    props = struct.pack("<18I", *[w & 0xFFFFFFFF for w in d["words"]])
+def rebuild_button(payload, fonts=None, pictures=None):
+    d = parse_button_runtime(payload, pictures=pictures)
+    main_pic_seg = picture_segment(d["pic"], "main")
+    props_pic_seg = picture_segment(d["props_pic"], "props")
+    dropped_pic = ((bool(d["pic"]) and main_pic_seg == struct.pack("<3I", 3, 0, 0))
+                   or (bool(d["props_pic"]) and not props_pic_seg))
+    words = list(d["words"])
+    if not props_pic_seg:
+        words[0] = 0
+        words[16] = 0
+    if dropped_pic:
+        words[1] = 12632256
+        words[6] = 12632256
+        words[8] = 1
+        words[10] = 1
+    props = struct.pack("<18I", *[w & 0xFFFFFFFF for w in words])
     props += editor_text(d["props_caption"])
     props += editor_font_map(d["props_font_pairs"], fonts)
-    props += picture_segment(d["props_pic"], "props")
+    props += props_pic_seg
     props += struct.pack("<2I", *d["paw"])
     props += editor_text(d["down"]) + editor_text(d["up"])
     props += struct.pack("<5I", *[p & 0xFFFFFFFF for p in d["params"]])
@@ -441,7 +469,7 @@ def rebuild_button(payload, fonts=None):
     out += text_array(d["action_texts"]) + int_array(d["action_ids"]) + int_array(d["action_modes"])
     out += struct.pack("<2I", *d["caption_words"]) + editor_text(d["caption"])
     out += struct.pack("<2I", *d["align"])
-    out += picture_segment(d["pic"], "main")
+    out += main_pic_seg
     out += editor_font_map(d["font_pairs"], fonts)
     out += struct.pack("<2I", *d["action_words"])
     out += editor_text(d["enabled"]) + struct.pack("<I", d["invert"])

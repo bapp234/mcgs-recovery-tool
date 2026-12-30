@@ -572,6 +572,25 @@ def replace_plugin_with_label(payload, donor, fonts, variables):
     return editor, plugin, name
 
 
+def load_pictures(objects_dir):
+    """Load runtime MCGS_PICTURE_DATA_*.bin blobs keyed by picture name."""
+    pics = {}
+    if not objects_dir:
+        return pics
+    for p in sorted(Path(objects_dir).glob("*MCGS_PICTURE_DATA_*.bin")):
+        if ".raw." in p.name:
+            continue
+        try:
+            raw = p.read_bytes()
+            nlen = struct.unpack_from("<I", raw, 0)[0]
+            name = raw[4:4 + nlen].decode("utf-8")
+            blen = struct.unpack_from("<I", raw, 4 + nlen)[0]
+            pics[name] = raw[8 + nlen:8 + nlen + blen]
+        except Exception:
+            continue
+    return pics
+
+
 def load_context(objects_dir, replace_plugins=False):
     """Fonts + DATACENTRE variable names from sibling runtime objects.
 
@@ -590,6 +609,7 @@ def load_context(objects_dir, replace_plugins=False):
                 variables = []
             break
     ctx = {"fonts": fonts, "variables": variables,
+           "pictures": load_pictures(objects_dir),
            "replace_plugins": replace_plugins}
     if replace_plugins and objects_dir:
         for p in sorted(Path(objects_dir).glob("*MCGS_WND_*.bin")):
@@ -620,7 +640,7 @@ def convert_control(kind, code, payload, fonts=None, ctx=None, stats=None):
         if kind == 0x502a:
             return rebuild_502a(payload, fonts)
         if kind == 0x5027:
-            return rebuild_button(payload, fonts)
+            return rebuild_button(payload, fonts, ctx.get("pictures"))
         if kind == 0x5028:
             return rebuild_5028(payload, fonts, variables or None)
         if kind in (0x5009, 0x5033, 0x503d):
