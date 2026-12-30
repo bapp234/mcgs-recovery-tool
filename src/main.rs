@@ -436,25 +436,145 @@ fn anti_debug_check() {
 
 use egui::{Color32, FontFamily, FontId, Margin, Pos2, Rect, RichText, Rounding, Stroke, Vec2};
 
-const BG: Color32 = Color32::from_rgb(0x1e, 0x21, 0x26);
-const BAR: Color32 = Color32::from_rgb(0x15, 0x18, 0x1c);
-const PANEL: Color32 = Color32::from_rgb(0x2c, 0x30, 0x38);
-const BORDER: Color32 = Color32::from_rgb(0x3a, 0x3f, 0x47);
 const TEXT: Color32 = Color32::from_rgb(0xe8, 0xea, 0xed);
 const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa3, 0xad);
-const AMBER: Color32 = Color32::from_rgb(0xf5, 0xa6, 0x23);
 const GREEN: Color32 = Color32::from_rgb(0x8f, 0xd1, 0x8f);
 const RED: Color32 = Color32::from_rgb(0xff, 0x8a, 0x80);
-const LOG_BG: Color32 = Color32::from_rgb(0x0f, 0x11, 0x14);
 const YELLOW: Color32 = Color32::from_rgb(0xf5, 0xc5, 0x42);
 const PATH_BLUE: Color32 = Color32::from_rgb(0x79, 0xc0, 0xff);
-const SELECT_BG: Color32 = Color32::from_rgb(0x5a, 0x43, 0x0d);
 
 fn txt(s: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(s).font(FontId::new(size, FontFamily::Proportional)).color(color)
 }
 fn txt_b(s: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(s).font(FontId::new(size, FontFamily::Name("bold".into()))).color(color)
+}
+
+/// Bảng màu giao diện WinForms (hỗ trợ chế độ Sáng / Tối).
+#[derive(Clone, Copy)]
+struct Theme {
+    dark: bool,
+    bg: Color32,
+    bar: Color32,
+    panel: Color32,
+    panel_alt: Color32,
+    border: Color32,
+    border_strong: Color32,
+    text: Color32,
+    muted: Color32,
+    accent: Color32,
+    accent_hover: Color32,
+    accent_text: Color32,
+    accent_disabled: Color32,
+    success: Color32,
+    success_bg: Color32,
+    warning: Color32,
+    warning_bg: Color32,
+    danger: Color32,
+    danger_bg: Color32,
+    info: Color32,
+    log_bg: Color32,
+    progress_track: Color32,
+    hover_bg: Color32,
+    active_bg: Color32,
+}
+
+impl Theme {
+    fn from_dark(dark: bool) -> Self {
+        if dark { Self::dark() } else { Self::light() }
+    }
+
+    fn light() -> Self {
+        Self {
+            dark: false,
+            bg: Color32::from_rgb(0xf3, 0xf4, 0xf6),
+            bar: Color32::from_rgb(0xff, 0xff, 0xff),
+            panel: Color32::from_rgb(0xff, 0xff, 0xff),
+            panel_alt: Color32::from_rgb(0xf8, 0xfa, 0xfc),
+            border: Color32::from_rgb(0xd1, 0xd5, 0xdb),
+            border_strong: Color32::from_rgb(0x9c, 0xa3, 0xaf),
+            text: Color32::from_rgb(0x11, 0x18, 0x27),
+            muted: Color32::from_rgb(0x6b, 0x72, 0x80),
+            accent: Color32::from_rgb(0x00, 0x67, 0xc0),
+            accent_hover: Color32::from_rgb(0x00, 0x5a, 0x9e),
+            accent_text: Color32::WHITE,
+            accent_disabled: Color32::from_rgb(0x93, 0xc5, 0xfd),
+            success: Color32::from_rgb(0x15, 0x80, 0x3d),
+            success_bg: Color32::from_rgb(0xdc, 0xfc, 0xe7),
+            warning: Color32::from_rgb(0xb4, 0x53, 0x09),
+            warning_bg: Color32::from_rgb(0xfe, 0xf3, 0xc7),
+            danger: Color32::from_rgb(0xb9, 0x1c, 0x1c),
+            danger_bg: Color32::from_rgb(0xfe, 0xe2, 0xe2),
+            info: Color32::from_rgb(0x03, 0x69, 0xa1),
+            log_bg: Color32::from_rgb(0xf9, 0xfa, 0xfb),
+            progress_track: Color32::from_rgb(0xe5, 0xe7, 0xeb),
+            hover_bg: Color32::from_rgb(0xe5, 0xe7, 0xeb),
+            active_bg: Color32::from_rgb(0xd1, 0xd5, 0xdb),
+        }
+    }
+
+    fn dark() -> Self {
+        Self {
+            dark: true,
+            bg: Color32::from_rgb(0x1b, 0x1e, 0x24),
+            bar: Color32::from_rgb(0x14, 0x17, 0x1c),
+            panel: Color32::from_rgb(0x24, 0x28, 0x30),
+            panel_alt: Color32::from_rgb(0x2c, 0x31, 0x3c),
+            border: Color32::from_rgb(0x36, 0x3c, 0x47),
+            border_strong: Color32::from_rgb(0x4b, 0x53, 0x63),
+            text: Color32::from_rgb(0xec, 0xef, 0xf4),
+            muted: Color32::from_rgb(0x94, 0xa3, 0xb8),
+            accent: Color32::from_rgb(0xf5, 0xa6, 0x23),
+            accent_hover: Color32::from_rgb(0xff, 0xb7, 0x3d),
+            accent_text: Color32::from_rgb(0x14, 0x17, 0x1c),
+            accent_disabled: Color32::from_rgb(0x7c, 0x58, 0x1a),
+            success: Color32::from_rgb(0x4a, 0xde, 0x80),
+            success_bg: Color32::from_rgb(0x14, 0x33, 0x22),
+            warning: Color32::from_rgb(0xfb, 0xbf, 0x24),
+            warning_bg: Color32::from_rgb(0x3a, 0x2b, 0x10),
+            danger: Color32::from_rgb(0xf8, 0x71, 0x71),
+            danger_bg: Color32::from_rgb(0x3b, 0x18, 0x1a),
+            info: Color32::from_rgb(0x60, 0xa5, 0xfa),
+            log_bg: Color32::from_rgb(0x12, 0x15, 0x1a),
+            progress_track: Color32::from_rgb(0x2d, 0x33, 0x3f),
+            hover_bg: Color32::from_rgb(0x31, 0x37, 0x44),
+            active_bg: Color32::from_rgb(0x3c, 0x43, 0x52),
+        }
+    }
+
+    fn apply_visuals(&self, ctx: &egui::Context) {
+        let mut visuals = if self.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        visuals.panel_fill = self.bg;
+        visuals.window_fill = self.panel;
+        visuals.extreme_bg_color = self.panel_alt;
+        visuals.override_text_color = Some(self.text);
+        visuals.widgets.noninteractive.bg_fill = self.panel;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, self.border);
+        visuals.widgets.inactive.bg_fill = self.panel;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, self.border);
+        visuals.widgets.hovered.bg_fill = self.hover_bg;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, self.border_strong);
+        visuals.widgets.active.bg_fill = self.active_bg;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, self.accent);
+        visuals.selection.bg_fill = self.accent;
+        visuals.selection.stroke = Stroke::new(1.0_f32, self.accent_text);
+        visuals.window_rounding = Rounding::same(6.0);
+        visuals.menu_rounding = Rounding::same(4.0);
+        for w in [
+            &mut visuals.widgets.noninteractive,
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            w.rounding = Rounding::same(4.0);
+        }
+        ctx.set_visuals(visuals);
+    }
 }
 
 /// Thêm tiền tố [OK]/[!!]/[XX] cho dòng log chưa có, theo nội dung.
@@ -655,6 +775,8 @@ struct App {
     modal: Modal,
     locale_name: String,
     locale_dont_ask: bool,
+    dark_mode: bool,
+    progress_anim: f32,
 }
 
 impl Default for App {
@@ -699,6 +821,8 @@ impl Default for App {
             modal,
             locale_name: activex::system_locale_name(),
             locale_dont_ask: false,
+            dark_mode: false,
+            progress_anim: 0.0,
         }
     }
 }
@@ -1080,139 +1204,256 @@ impl eframe::App for App {
         self.poll(ctx);
         self.handle_keys(ctx);
 
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG;
-        visuals.window_fill = PANEL;
-        visuals.override_text_color = Some(TEXT);
-        visuals.widgets.inactive.bg_fill = PANEL;
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x36, 0x3b, 0x44);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(0x40, 0x46, 0x52);
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, AMBER);
-        visuals.selection.bg_fill = AMBER;
-        visuals.window_rounding = Rounding::ZERO;
-        visuals.menu_rounding = Rounding::ZERO;
-        for w in [
-            &mut visuals.widgets.noninteractive,
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-            &mut visuals.widgets.open,
-        ] {
-            w.rounding = Rounding::ZERO;
-        }
-        ctx.set_visuals(visuals);
+        let th = Theme::from_dark(self.dark_mode);
+        th.apply_visuals(ctx);
 
-        self.menu_bar(ctx);
+        self.menu_bar(ctx, &th);
+        self.status_bar(ctx, &th);
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG).inner_margin(Margin::same(12.0)))
+            .frame(egui::Frame::none().fill(th.bg).inner_margin(Margin::same(12.0)))
             .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
-                    // Cột trái: nút thao tác + thư mục xuất + số hàng đợi.
+                    // Cột trái: WinForms GroupBoxes (Thao tác, Thư mục xuất, Thống kê).
                     ui.vertical(|ui| {
-                        ui.set_width(168.0);
-                        if folder_button(ui, 168.0, !self.running).clicked() {
-                            self.choose_folders();
-                        }
-                        ui.add_space(6.0);
-                        if run_button(ui, 168.0, !self.running).clicked() {
-                            self.spawn_run();
-                        }
-                        ui.add_space(6.0);
-                        if side_button(ui, 168.0, "↻  Làm mới", !self.running).clicked() {
-                            self.refresh_queue();
-                        }
-                        ui.add_space(6.0);
-                        if side_button(ui, 168.0, "✕  Clear", !self.running).clicked() {
-                            self.clear_all();
-                        }
-                        ui.add_space(12.0);
-                        ui.label(txt("Thư mục xuất:", 11.5, MUTED));
-                        let out_label = if self.output_dir.is_empty() {
-                            "chưa chọn".to_string()
-                        } else {
-                            shorten_path(&self.output_dir, 34)
-                        };
-                        ui.label(txt(out_label, 11.5, PATH_BLUE))
-                            .on_hover_text(self.output_dir.clone());
-                        ui.add_space(6.0);
-                        ui.label(txt(
-                            format!("Hàng đợi: {} thư mục", self.folders.len()),
-                            11.5, MUTED,
-                        ));
+                        let side_w = 204.0;
+                        ui.set_width(side_w);
+
+                        // Group 1: Thao tác chính
+                        group_box(ui, &th, "Thao tác", |ui| {
+                            let inner_w = ui.available_width();
+                            if folder_button(ui, &th, inner_w, !self.running).clicked() {
+                                self.choose_folders();
+                            }
+                            ui.add_space(6.0);
+                            if run_button(ui, &th, inner_w, !self.running).clicked() {
+                                self.progress_anim = 0.0;
+                                self.spawn_run();
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let half_w = (inner_w - 6.0) / 2.0;
+                                if side_button(ui, &th, half_w, "↻ Làm mới", !self.running).clicked() {
+                                    self.refresh_queue();
+                                }
+                                if side_button(ui, &th, half_w, "✕ Clear", !self.running).clicked() {
+                                    self.progress_anim = 0.0;
+                                    self.clear_all();
+                                }
+                            });
+                        });
+
+                        ui.add_space(10.0);
+
+                        // Group 2: Thư mục xuất
+                        group_box(ui, &th, "Thư mục xuất", |ui| {
+                            let out_label = if self.output_dir.is_empty() {
+                                "Chưa chọn thư mục xuất".to_string()
+                            } else {
+                                shorten_path(&self.output_dir, 28)
+                            };
+                            let out_color = if self.output_dir.is_empty() { th.muted } else { th.info };
+                            egui::Frame::none()
+                                .fill(th.panel_alt)
+                                .stroke(Stroke::new(1.0_f32, th.border))
+                                .rounding(Rounding::same(4.0))
+                                .inner_margin(Margin::symmetric(8.0, 6.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.label(txt(out_label, 11.5, out_color))
+                                        .on_hover_text(self.output_dir.clone());
+                                });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let half_w = (ui.available_width() - 6.0) / 2.0;
+                                if compact_button(ui, &th, half_w, "Đổi…", true).clicked() {
+                                    self.choose_output();
+                                }
+                                if compact_button(ui, &th, half_w, "Mở thư mục", true).clicked() {
+                                    self.open_output();
+                                }
+                            });
+                        });
+
+                        ui.add_space(10.0);
+
+                        // Group 3: Thống kê hàng đợi
+                        let total = self.folders.len();
+                        let waiting = self.folders.iter().filter(|f| f.status == ItemStatus::Waiting).count();
+                        let done = self.folders.iter().filter(|f| f.status == ItemStatus::Done).count();
+                        let failed = self.folders.iter().filter(|f| f.status == ItemStatus::Failed).count();
+                        group_box(ui, &th, "Tổng quan hàng đợi", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let half_w = (ui.available_width() - 6.0) / 2.0;
+                                stat_tile(ui, &th, half_w, "Tổng", total, th.text);
+                                stat_tile(ui, &th, half_w, "Chờ", waiting, th.muted);
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let half_w = (ui.available_width() - 6.0) / 2.0;
+                                stat_tile(ui, &th, half_w, "Xong", done, th.success);
+                                stat_tile(ui, &th, half_w, "Lỗi", failed, th.danger);
+                            });
+                        });
                     });
-                    ui.add_space(4.0);
-                    ui.separator();
-                    // Bên phải: hàng đợi trên, log màu dưới.
+
+                    ui.add_space(10.0);
+
+                    // Cột phải: Hàng đợi trên, Tiến độ & Kết quả dưới.
                     ui.vertical(|ui| {
-                        self.queue_view(ui);
-                        ui.add_space(8.0);
-                        self.log_view(ui);
+                        self.queue_view(ui, &th);
+                        ui.add_space(10.0);
+                        self.log_view(ui, &th);
                     });
                 });
             });
 
-        self.menu_dropdown(ctx);
-        self.modal_view(ctx);
+        self.menu_dropdown(ctx, &th);
+        self.modal_view(ctx, &th);
     }
 }
 
 impl App {
-    fn menu_bar(&mut self, ctx: &egui::Context) {
+    fn menu_bar(&mut self, ctx: &egui::Context, th: &Theme) {
         egui::TopBottomPanel::top("menu_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(BAR)
-                    .inner_margin(Margin::symmetric(6.0, 3.0)),
+                    .fill(th.bar)
+                    .stroke(Stroke::new(1.0_f32, th.border))
+                    .inner_margin(Margin::symmetric(8.0, 5.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     for (menu, label) in [
                         (Menu::File, "Tệp(F)"),
                         (Menu::Activate, "Kích hoạt(K)"),
                         (Menu::Help, "Trợ giúp(H)"),
                     ] {
                         let selected = self.menu == menu;
-                        let btn = egui::Button::new(txt(label, 13.0, TEXT))
-                            .fill(if selected { PANEL } else { Color32::TRANSPARENT })
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::ZERO);
+                        let btn = egui::Button::new(txt(label, 13.0, th.text))
+                            .fill(if selected { th.hover_bg } else { Color32::TRANSPARENT })
+                            .stroke(if selected {
+                                Stroke::new(1.0_f32, th.border)
+                            } else {
+                                Stroke::NONE
+                            })
+                            .rounding(Rounding::same(4.0));
                         if ui.add(btn).clicked() {
                             self.menu = if selected { Menu::None } else { menu };
                         }
                     }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (dot, label) = if self.license.full {
-                            (GREEN, "Đã kích hoạt")
+                        ui.spacing_mut().item_spacing.x = 8.0;
+
+                        // Nút chuyển chế độ Sáng / Tối chuẩn WinForms
+                        if theme_toggle_button(ui, th).clicked() {
+                            self.dark_mode = !self.dark_mode;
+                        }
+
+                        // Badge trạng thái bản quyền
+                        let (dot, bg, label) = if self.license.full {
+                            (th.success, th.success_bg, "Đã kích hoạt")
                         } else {
-                            (AMBER, "Chưa kích hoạt")
+                            (th.warning, th.warning_bg, "Chưa kích hoạt")
                         };
-                        ui.label(txt(label, 12.5, dot));
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(9.0), egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 4.0, dot);
+                        egui::Frame::none()
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0_f32, dot.gamma_multiply(0.45)))
+                            .rounding(Rounding::same(10.0))
+                            .inner_margin(Margin::symmetric(8.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(rect.center(), 3.5, dot);
+                                    ui.label(txt_b(label, 11.5, dot));
+                                });
+                            });
                     });
                 });
             });
     }
 
+    fn status_bar(&self, ctx: &egui::Context, th: &Theme) {
+        egui::TopBottomPanel::bottom("status_bar")
+            .frame(
+                egui::Frame::none()
+                    .fill(th.bar)
+                    .stroke(Stroke::new(1.0_f32, th.border))
+                    .inner_margin(Margin::symmetric(10.0, 4.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (dot_color, state_text) = if self.running {
+                        (th.accent, "Đang xử lý…")
+                    } else if self.folders.iter().any(|f| f.status == ItemStatus::Failed) {
+                        (th.danger, "Hoàn tất (có lỗi)")
+                    } else if self.folders.iter().any(|f| f.status == ItemStatus::Done) {
+                        (th.success, "Hoàn tất")
+                    } else {
+                        (th.muted, "Sẵn sàng")
+                    };
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.5, dot_color);
+                    ui.label(txt_b(state_text, 11.5, th.text));
+
+                    // Thông báo ngắn mới nhất (kích hoạt, sao chép, cập nhật, cảnh báo...)
+                    if let Some(note) = self.latest_notice() {
+                        ui.label(txt("|", 11.5, th.border_strong));
+                        let note_color = if note.starts_with("[XX]") {
+                            th.danger
+                        } else if note.starts_with("[!!]") {
+                            th.warning
+                        } else {
+                            th.muted
+                        };
+                        let clean = note
+                            .trim_start_matches("[OK]")
+                            .trim_start_matches("[!!]")
+                            .trim_start_matches("[XX]")
+                            .trim();
+                        ui.label(txt(shorten_path(clean, 72), 11.5, note_color))
+                            .on_hover_text(clean);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(txt(format!("v{}", env!("CARGO_PKG_VERSION")), 11.5, th.muted));
+                        ui.label(txt("|", 11.5, th.border_strong));
+                        let mode_lbl = if self.dark_mode { "Giao diện: Tối" } else { "Giao diện: Sáng" };
+                        ui.label(txt(mode_lbl, 11.5, th.muted));
+                    });
+                });
+            });
+    }
+
+    fn latest_notice(&self) -> Option<&str> {
+        self.log.iter().rev().find_map(|entry| match entry {
+            LogEntry::Line(s) => Some(s.as_str()),
+            LogEntry::Result(_) => None,
+        })
+    }
+
     fn menu_item(
         &mut self,
         ui: &mut egui::Ui,
+        th: &Theme,
         label: &str,
         shortcut: &str,
         enabled: bool,
     ) -> bool {
         let width = ui.available_width();
         let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(width, 26.0), egui::Sense::click());
+            ui.allocate_exact_size(Vec2::new(width, 28.0), egui::Sense::click());
         if resp.hovered() && enabled {
-            ui.painter().rect_filled(rect, Rounding::ZERO, Color32::from_rgb(0x36, 0x3b, 0x44));
+            ui.painter().rect_filled(rect, Rounding::same(3.0), th.hover_bg);
         }
-        let color = if enabled { TEXT } else { MUTED };
+        let color = if enabled { th.text } else { th.muted };
         ui.painter().text(
             Pos2::new(rect.min.x + 10.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
@@ -1225,41 +1466,48 @@ impl App {
                 Pos2::new(rect.max.x - 10.0, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 shortcut,
-                FontId::new(12.0, FontFamily::Proportional),
-                MUTED,
+                FontId::new(11.5, FontFamily::Proportional),
+                th.muted,
             );
         }
         enabled && resp.clicked()
     }
 
-    fn menu_dropdown(&mut self, ctx: &egui::Context) {
+    fn menu_dropdown(&mut self, ctx: &egui::Context, th: &Theme) {
         if self.menu == Menu::None || self.modal != Modal::None {
             self.menu_rect = None;
             return;
         }
         let x = match self.menu {
-            Menu::File => 6.0,
-            Menu::Activate => 64.0,
-            Menu::Help => 152.0,
+            Menu::File => 8.0,
+            Menu::Activate => 68.0,
+            Menu::Help => 160.0,
             Menu::None => 0.0,
         };
         let kb = self.keys.clone();
         let mut close = false;
         let area = egui::Area::new(egui::Id::new("menu_dropdown"))
-            .fixed_pos(Pos2::new(x, 30.0))
+            .fixed_pos(Pos2::new(x, 34.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .rounding(Rounding::ZERO)
-                    .inner_margin(Margin::same(4.0))
+                    .fill(th.panel)
+                    .stroke(Stroke::new(1.0_f32, th.border_strong))
+                    .rounding(Rounding::same(6.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 4.0),
+                        blur: 10.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(if th.dark { 120 } else { 45 }),
+                    })
+                    .inner_margin(Margin::same(6.0))
                     .show(ui, |ui| {
-                        ui.set_min_width(260.0);
+                        ui.set_min_width(272.0);
                         match self.menu {
                             Menu::File => {
                                 if self.menu_item(
                                     ui,
+                                    th,
                                     "Chọn thư mục…",
                                     &keybindings::KeyBindings::label(&kb.choose_folder),
                                     !self.running,
@@ -1270,14 +1518,15 @@ impl App {
                                 let out_label = if self.output_dir.is_empty() {
                                     "Thư mục xuất…".to_string()
                                 } else {
-                                    format!("Thư mục xuất…  {}", self.output_dir)
+                                    format!("Thư mục xuất…  {}", shorten_path(&self.output_dir, 24))
                                 };
-                                if self.menu_item(ui, &out_label, "", true) {
+                                if self.menu_item(ui, th, &out_label, "", true) {
                                     close = true;
                                     self.choose_output();
                                 }
                                 if self.menu_item(
                                     ui,
+                                    th,
                                     "Mở thư mục kết quả",
                                     &keybindings::KeyBindings::label(&kb.open_output),
                                     true,
@@ -1287,6 +1536,7 @@ impl App {
                                 }
                                 if self.menu_item(
                                     ui,
+                                    th,
                                     "Sao chép log",
                                     &keybindings::KeyBindings::label(&kb.copy_log),
                                     true,
@@ -1296,6 +1546,7 @@ impl App {
                                 }
                                 if self.menu_item(
                                     ui,
+                                    th,
                                     "Làm mới hàng đợi",
                                     &keybindings::KeyBindings::label(&kb.refresh),
                                     !self.running,
@@ -1305,15 +1556,18 @@ impl App {
                                 }
                                 if self.menu_item(
                                     ui,
+                                    th,
                                     "Clear (xóa hàng đợi + log)",
                                     &keybindings::KeyBindings::label(&kb.clear_all),
                                     !self.running,
                                 ) {
                                     close = true;
+                                    self.progress_anim = 0.0;
                                     self.clear_all();
                                 }
                                 if self.menu_item(
                                     ui,
+                                    th,
                                     "Xóa log",
                                     &keybindings::KeyBindings::label(&kb.clear_log),
                                     true,
@@ -1323,18 +1577,20 @@ impl App {
                                     self.log_selected_all = false;
                                 }
                                 ui.separator();
-                                if self.menu_item(ui, "Thoát", "", true) {
+                                if self.menu_item(ui, th, "Thoát", "", true) {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                             }
                             Menu::Activate => {
                                 ui.horizontal(|ui| {
-                                    ui.label(txt("Mã máy:", 12.5, MUTED));
-                                    ui.label(txt_b(self.license.machine_id.clone(), 12.5, AMBER));
+                                    ui.label(txt("Mã máy:", 12.5, th.muted));
+                                    ui.label(txt_b(self.license.machine_id.clone(), 12.5, th.accent));
                                     if ui
                                         .add(
-                                            egui::Button::new(txt("Sao chép", 12.0, TEXT))
-                                                .rounding(Rounding::ZERO),
+                                            egui::Button::new(txt("Sao chép", 12.0, th.text))
+                                                .fill(th.panel_alt)
+                                                .stroke(Stroke::new(1.0_f32, th.border))
+                                                .rounding(Rounding::same(4.0)),
                                         )
                                         .clicked()
                                     {
@@ -1344,19 +1600,19 @@ impl App {
                                 });
                                 ui.add_space(6.0);
                                 if self.license.full {
-                                    ui.label(txt("Đã kích hoạt bản đầy đủ.", 13.0, GREEN));
+                                    ui.label(txt_b("✓ Đã kích hoạt bản đầy đủ.", 13.0, th.success));
                                 } else {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.key_input)
                                             .hint_text("Dán key vào đây")
-                                            .desired_width(252.0),
+                                            .desired_width(260.0),
                                     );
                                     ui.add_space(6.0);
-                                    let btn = egui::Button::new(txt_b("Kích hoạt", 13.0, BG))
-                                        .fill(AMBER)
+                                    let btn = egui::Button::new(txt_b("Kích hoạt", 13.0, th.accent_text))
+                                        .fill(th.accent)
                                         .stroke(Stroke::NONE)
-                                        .rounding(Rounding::ZERO)
-                                        .min_size(Vec2::new(252.0, 30.0));
+                                        .rounding(Rounding::same(4.0))
+                                        .min_size(Vec2::new(260.0, 32.0));
                                     if ui.add(btn).clicked() {
                                         match license::activate(&self.key_input) {
                                             Ok(st) => {
@@ -1375,15 +1631,15 @@ impl App {
                                 }
                             }
                             Menu::Help => {
-                                if self.menu_item(ui, "Kiểm tra cập nhật", "", !self.running) {
+                                if self.menu_item(ui, th, "Kiểm tra cập nhật", "", !self.running) {
                                     close = true;
                                     self.spawn_update();
                                 }
-                                if self.menu_item(ui, "Hướng dẫn sử dụng", "", true) {
+                                if self.menu_item(ui, th, "Hướng dẫn sử dụng", "", true) {
                                     close = true;
                                     self.open_guide();
                                 }
-                                if self.menu_item(ui, "Về tool này", "", true) {
+                                if self.menu_item(ui, th, "Về tool này", "", true) {
                                     close = true;
                                     self.modal = Modal::About;
                                 }
@@ -1402,10 +1658,7 @@ impl App {
             i.pointer.any_click()
                 && i.pointer
                     .interact_pos()
-                    .map(|p| {
-                        p.y > 30.0
-                            && !area.response.rect.contains(p)
-                    })
+                    .map(|p| p.y > 34.0 && !area.response.rect.contains(p))
                     .unwrap_or(false)
         });
         if clicked_outside {
@@ -1413,156 +1666,337 @@ impl App {
         }
     }
 
-    fn queue_view(&mut self, ui: &mut egui::Ui) {
-        if self.folders.is_empty() {
-            egui::Frame::none()
-                .fill(PANEL)
-                .stroke(Stroke::new(1.0_f32, BORDER))
-                .rounding(Rounding::ZERO)
-                .inner_margin(Margin::symmetric(10.0, 8.0))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(txt("Hàng đợi trống — bấm Chọn thư mục (chọn nhiều bằng Ctrl/Shift).", 12.5, MUTED));
-                });
-            return;
-        }
-        let rows = self.folders.len().min(4);
-        egui::ScrollArea::vertical()
-            .id_salt("queue_scroll")
-            .max_height(rows as f32 * 34.0 + 8.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for item in &self.folders {
-                    egui::Frame::none()
-                        .fill(PANEL)
-                        .stroke(Stroke::new(1.0_f32, BORDER))
-                        .rounding(Rounding::ZERO)
-                        .inner_margin(Margin::symmetric(10.0, 6.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(txt_b(item.name(), 12.5, TEXT))
-                                    .on_hover_text(item.path.clone());
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    match item.status {
-                                        ItemStatus::Waiting => { ui.label(txt("chờ chạy", 12.0, MUTED)); }
-                                        ItemStatus::Running => { ui.label(txt("đang chạy…", 12.0, AMBER)); }
-                                        ItemStatus::Done => {
-                                            if let Some(f) = &item.out_file {
-                                                ui.label(txt(shorten_path(&f.to_string_lossy(), 52), 11.5, PATH_BLUE))
-                                                    .on_hover_text(f.to_string_lossy().into_owned());
-                                            }
-                                            ui.label(txt("✓ xong", 12.0, GREEN));
-                                        }
-                                        ItemStatus::Failed => { ui.label(txt("✕ lỗi", 12.0, RED)); }
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(4.0);
-                }
-            });
-    }
-
-    fn log_view(&mut self, ui: &mut egui::Ui) {
-        // Log màu từng dòng; bấm vào log rồi Ctrl+A chọn hết (nền
-        // hổ phách đậm), Ctrl+C sao chép text thuần toàn bộ.
-        // Khối KẾT QUẢ có nút mở thư mục / mở file .MCP.
-        let height = ui.available_height();
-        let mut open_dir: Option<PathBuf> = None;
-        let mut open_mcp: Option<PathBuf> = None;
-        let frame_resp = egui::Frame::none()
-            .fill(LOG_BG)
-            .stroke(Stroke::new(1.0_f32, if self.log_focused { AMBER } else { BORDER }))
-            .rounding(Rounding::ZERO)
+    fn queue_view(&mut self, ui: &mut egui::Ui, th: &Theme) {
+        egui::Frame::none()
+            .fill(th.panel)
+            .stroke(Stroke::new(1.0_f32, th.border))
+            .rounding(Rounding::same(6.0))
             .inner_margin(Margin::same(10.0))
             .show(ui, |ui| {
-                ui.set_min_height((height - 20.0).max(80.0));
                 ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(txt_b("Hàng đợi xử lý", 13.0, th.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        pill_badge(
+                            ui,
+                            &format!("{} thư mục", self.folders.len()),
+                            th.muted,
+                            th.panel_alt,
+                            th.border,
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+
+                if self.folders.is_empty() {
+                    egui::Frame::none()
+                        .fill(th.panel_alt)
+                        .stroke(Stroke::new(1.0_f32, th.border))
+                        .rounding(Rounding::same(4.0))
+                        .inner_margin(Margin::symmetric(12.0, 12.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(txt(
+                                "Hàng đợi trống — bấm \"Chọn thư mục\" bên trái (chọn nhiều bằng Ctrl/Shift).",
+                                12.5,
+                                th.muted,
+                            ));
+                        });
+                    return;
+                }
+
+                let rows = self.folders.len().min(4);
                 egui::ScrollArea::vertical()
-                    .id_salt("log_scroll")
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
+                    .id_salt("queue_scroll")
+                    .max_height(rows as f32 * 40.0 + 6.0)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        for entry in &self.log {
-                            match entry {
-                                LogEntry::Line(line) => {
-                                    let job = log_layout(line);
-                                    let label = egui::Label::new(job).wrap().selectable(false);
-                                    if self.log_selected_all {
-                                        egui::Frame::none().fill(SELECT_BG).show(ui, |ui| {
-                                            ui.set_min_width(ui.available_width());
-                                            ui.add(label);
-                                        });
-                                    } else {
-                                        ui.add(label);
-                                    }
-                                }
-                                LogEntry::Result(r) => {
-                                    let sep = "=".repeat(64);
-                                    let mono = |t: String, c: Color32| {
-                                        RichText::new(t).font(FontId::new(12.0, FontFamily::Monospace)).color(c)
-                                    };
-                                    ui.add(egui::Label::new(mono(sep.clone(), AMBER)).selectable(false));
-                                    ui.add(egui::Label::new(mono(
-                                        format!("KẾT QUẢ: {}", if r.success { "THÀNH CÔNG" } else { "THẤT BẠI" }),
-                                        if r.success { GREEN } else { RED },
-                                    )).selectable(false));
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        ui.add(egui::Label::new(mono("Thư mục xuất:".into(), TEXT)).selectable(false));
-                                        ui.add(egui::Label::new(mono(r.out_dir.to_string_lossy().into_owned(), PATH_BLUE)).selectable(false));
-                                    });
-                                    match &r.out_file {
-                                        Some(f) => {
-                                            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                            let mut meta = Vec::new();
-                                            if let Some(b) = r.size_bytes {
-                                                meta.push(format!("{:.2} MB", b as f64 / 1_048_576.0).replace('.', ","));
-                                            }
-                                            if let Some(w) = r.windows { meta.push(format!("{w} cửa sổ")); }
-                                            if let Some(c) = r.controls { meta.push(format!("{c} control")); }
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 4.0;
-                                                ui.add(egui::Label::new(mono("File xuất:".into(), TEXT)).selectable(false));
-                                                ui.add(egui::Label::new(mono(name, PATH_BLUE)).selectable(false));
-                                                if !meta.is_empty() {
-                                                    ui.add(egui::Label::new(mono(format!("({})", meta.join(" · ")), MUTED)).selectable(false));
-                                                }
-                                            });
-                                        }
-                                        None => { ui.add(egui::Label::new(mono("File xuất: không có".into(), MUTED)).selectable(false)); }
-                                    }
+                        for item in &self.folders {
+                            let (accent, badge_bg, status_label) = match item.status {
+                                ItemStatus::Waiting => (th.muted, th.panel_alt, "Chờ chạy"),
+                                ItemStatus::Running => (th.accent, th.warning_bg, "Đang chạy…"),
+                                ItemStatus::Done => (th.success, th.success_bg, "✓ Xong"),
+                                ItemStatus::Failed => (th.danger, th.danger_bg, "✕ Lỗi"),
+                            };
+                            let row_resp = egui::Frame::none()
+                                .fill(th.panel_alt)
+                                .stroke(Stroke::new(1.0_f32, th.border))
+                                .rounding(Rounding::same(4.0))
+                                .inner_margin(Margin { left: 12.0, right: 10.0, top: 7.0, bottom: 7.0 })
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        let btn = |ui: &mut egui::Ui, label: &str| {
-                                            ui.add(egui::Button::new(txt(label, 12.0, AMBER))
-                                                .fill(Color32::TRANSPARENT)
-                                                .stroke(Stroke::new(1.0_f32, AMBER))
-                                                .rounding(Rounding::ZERO)).clicked()
-                                        };
-                                        if btn(ui, "Mở thư mục kết quả") {
-                                            open_dir = Some(r.out_dir.clone());
-                                        }
-                                        if let Some(f) = &r.out_file {
-                                            if btn(ui, "Mở file .MCP") {
-                                                open_mcp = Some(f.clone());
-                                            }
-                                        }
+                                        ui.label(txt_b(item.name(), 12.5, th.text))
+                                            .on_hover_text(item.path.clone());
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                pill_badge(
+                                                    ui,
+                                                    status_label,
+                                                    accent,
+                                                    badge_bg,
+                                                    accent.gamma_multiply(0.45),
+                                                );
+                                                if item.status == ItemStatus::Done {
+                                                    if let Some(f) = &item.out_file {
+                                                        ui.add_space(6.0);
+                                                        ui.label(txt(
+                                                            shorten_path(&f.to_string_lossy(), 42),
+                                                            11.5,
+                                                            th.info,
+                                                        ))
+                                                        .on_hover_text(f.to_string_lossy().into_owned());
+                                                    }
+                                                }
+                                            },
+                                        );
                                     });
-                                    ui.add(egui::Label::new(mono(sep, AMBER)).selectable(false));
-                                }
-                            }
-                        }
-                        if self.running {
-                            ui.label(txt("Đang chạy…", 12.0, MUTED));
+                                });
+                            // Thanh nhấn màu bên trái từng hàng đợi
+                            let strip = Rect::from_min_max(
+                                row_resp.response.rect.min,
+                                Pos2::new(row_resp.response.rect.min.x + 3.5, row_resp.response.rect.max.y),
+                            );
+                            ui.painter().rect_filled(strip, Rounding::same(2.0), accent);
+                            ui.add_space(4.0);
                         }
                     });
             });
-        // KHÔNG interact() phủ toàn khung log: widget đăng ký sau
-        // nút Mở sẽ nuốt click của nút (lỗi v1.1.4 nút không bấm
-        // được). Chỉ đọc vị trí click từ input, không đăng ký
-        // widget, để nút trong khối KẾT QUẢ nhận click bình thường.
+    }
+
+    fn log_view(&mut self, ui: &mut egui::Ui, th: &Theme) {
+        // Khu vực Tiến độ & Kết quả: chỉ hiển thị thanh tiến độ chạy đến 100%
+        // rồi trả về thẻ KẾT QUẢ kèm 2 nút mở thư mục / mở file .MCP.
+        let total = self.folders.len();
+        let finished = self
+            .folders
+            .iter()
+            .filter(|f| matches!(f.status, ItemStatus::Done | ItemStatus::Failed))
+            .count();
+        let has_failed = self.folders.iter().any(|f| f.status == ItemStatus::Failed);
+        let running_item = self.folders.iter().find(|f| f.status == ItemStatus::Running);
+        let has_results = self.log.iter().any(|e| matches!(e, LogEntry::Result(_)));
+
+        // Tính phần trăm tiến độ thuần UI (không chạm logic xử lý).
+        let target_progress = if self.running {
+            if total == 0 {
+                0.5_f32
+            } else {
+                let base = finished as f32 / total as f32;
+                let ceiling = ((finished + 1).min(total) as f32 - 0.06) / total as f32;
+                let ceiling = ceiling.max(base).min(0.96);
+                let dt = ui.ctx().input(|i| i.unstable_dt).clamp(0.001, 0.1);
+                let next = self.progress_anim.max(base) + (ceiling - self.progress_anim.max(base)) * (1.0 - (-dt * 1.6).exp());
+                next.clamp(0.02, 0.96)
+            }
+        } else if (total > 0 && finished == total) || has_results {
+            1.0_f32
+        } else if total > 0 && finished > 0 {
+            finished as f32 / total as f32
+        } else {
+            0.0_f32
+        };
+        self.progress_anim = target_progress;
+        if self.running {
+            ui.ctx().request_repaint();
+        }
+
+        let height = ui.available_height();
+        let mut open_dir: Option<PathBuf> = None;
+        let mut open_mcp: Option<PathBuf> = None;
+        let mut do_copy = false;
+        let mut do_clear_log = false;
+
+        let frame_resp = egui::Frame::none()
+            .fill(th.panel)
+            .stroke(Stroke::new(1.0_f32, if self.log_focused { th.accent } else { th.border }))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::same(10.0))
+            .show(ui, |ui| {
+                ui.set_min_height((height - 20.0).max(120.0));
+                ui.set_min_width(ui.available_width());
+
+                // Header của khung Tiến độ & Kết quả
+                ui.horizontal(|ui| {
+                    ui.label(txt_b("Tiến độ & Kết quả", 13.0, th.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if mini_header_button(ui, th, "Xóa kết quả", !self.log.is_empty()).clicked() {
+                            do_clear_log = true;
+                        }
+                        if mini_header_button(ui, th, "Sao chép log", !self.log.is_empty()).clicked() {
+                            do_copy = true;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+
+                // Thanh tiến độ 0% -> 100%
+                let pct = (self.progress_anim * 100.0).round() as u32;
+                let (bar_color, progress_caption) = if self.running {
+                    let cur = running_item
+                        .map(|f| format!("Đang xử lý: {} ({}/{})", f.name(), (finished + 1).min(total.max(1)), total.max(1)))
+                        .unwrap_or_else(|| "Đang xử lý…".to_string());
+                    (th.accent, cur)
+                } else if pct >= 100 {
+                    if has_failed {
+                        (th.danger, "Hoàn tất (có thư mục thất bại)".to_string())
+                    } else {
+                        (th.success, "Hoàn tất — đã sẵn sàng mở kết quả".to_string())
+                    }
+                } else {
+                    (th.muted, "Chưa chạy — chọn thư mục backup rồi bấm CHẠY".to_string())
+                };
+
+                egui::Frame::none()
+                    .fill(th.panel_alt)
+                    .stroke(Stroke::new(1.0_f32, th.border))
+                    .rounding(Rounding::same(5.0))
+                    .inner_margin(Margin::symmetric(10.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(txt(progress_caption, 12.0, th.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(txt_b(format!("{pct}%"), 12.5, bar_color));
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let bar_w = ui.available_width();
+                        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 10.0), egui::Sense::hover());
+                        let p = ui.painter();
+                        p.rect_filled(bar_rect, Rounding::same(5.0), th.progress_track);
+                        if self.progress_anim > 0.0 {
+                            let fill_w = (bar_rect.width() * self.progress_anim.clamp(0.0, 1.0)).max(6.0);
+                            let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
+                            p.rect_filled(fill_rect, Rounding::same(5.0), bar_color);
+                        }
+                    });
+
+                ui.add_space(8.0);
+
+                // Vùng hiển thị thẻ KẾT QUẢ (không in từng dòng log chi tiết)
+                egui::Frame::none()
+                    .fill(th.log_bg)
+                    .stroke(Stroke::new(1.0_f32, th.border))
+                    .rounding(Rounding::same(5.0))
+                    .inner_margin(Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_min_height(ui.available_height().max(70.0));
+                        ui.set_min_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("log_scroll")
+                            .auto_shrink([false, false])
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                let mut rendered_any = false;
+                                for entry in &self.log {
+                                    if let LogEntry::Result(r) = entry {
+                                        rendered_any = true;
+                                        let accent = if r.success { th.success } else { th.danger };
+                                        let badge_bg = if r.success { th.success_bg } else { th.danger_bg };
+                                        let card = egui::Frame::none()
+                                            .fill(th.panel)
+                                            .stroke(Stroke::new(1.0_f32, th.border))
+                                            .rounding(Rounding::same(5.0))
+                                            .inner_margin(Margin { left: 14.0, right: 12.0, top: 10.0, bottom: 10.0 })
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    pill_badge(
+                                                        ui,
+                                                        if r.success { "✓ KẾT QUẢ: THÀNH CÔNG" } else { "✕ KẾT QUẢ: THẤT BẠI" },
+                                                        accent,
+                                                        badge_bg,
+                                                        accent.gamma_multiply(0.45),
+                                                    );
+                                                });
+                                                ui.add_space(6.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.label(txt("Thư mục xuất:", 12.0, th.muted));
+                                                    ui.label(txt(r.out_dir.to_string_lossy().into_owned(), 12.0, th.info));
+                                                });
+                                                match &r.out_file {
+                                                    Some(f) => {
+                                                        let name = f
+                                                            .file_name()
+                                                            .map(|n| n.to_string_lossy().into_owned())
+                                                            .unwrap_or_default();
+                                                        let mut meta = Vec::new();
+                                                        if let Some(b) = r.size_bytes {
+                                                            meta.push(format!("{:.2} MB", b as f64 / 1_048_576.0).replace('.', ","));
+                                                        }
+                                                        if let Some(w) = r.windows {
+                                                            meta.push(format!("{w} cửa sổ"));
+                                                        }
+                                                        if let Some(c) = r.controls {
+                                                            meta.push(format!("{c} control"));
+                                                        }
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            ui.label(txt("File xuất:", 12.0, th.muted));
+                                                            ui.label(txt_b(name, 12.0, th.info));
+                                                            for m in meta {
+                                                                pill_badge(ui, &m, th.muted, th.panel_alt, th.border);
+                                                            }
+                                                        });
+                                                    }
+                                                    None => {
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(txt("File xuất:", 12.0, th.muted));
+                                                            ui.label(txt("không có", 12.0, th.muted));
+                                                        });
+                                                    }
+                                                }
+                                                ui.add_space(8.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    let dir_btn = egui::Button::new(txt_b("Mở thư mục kết quả", 12.0, th.accent))
+                                                        .fill(th.panel_alt)
+                                                        .stroke(Stroke::new(1.0_f32, th.accent))
+                                                        .rounding(Rounding::same(4.0))
+                                                        .min_size(Vec2::new(0.0, 28.0));
+                                                    if ui.add(dir_btn).clicked() {
+                                                        open_dir = Some(r.out_dir.clone());
+                                                    }
+                                                    if let Some(f) = &r.out_file {
+                                                        let mcp_btn = egui::Button::new(txt_b("Mở file .MCP", 12.0, th.accent_text))
+                                                            .fill(th.accent)
+                                                            .stroke(Stroke::NONE)
+                                                            .rounding(Rounding::same(4.0))
+                                                            .min_size(Vec2::new(0.0, 28.0));
+                                                        if ui.add(mcp_btn).clicked() {
+                                                            open_mcp = Some(f.clone());
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                        let strip = Rect::from_min_max(
+                                            card.response.rect.min,
+                                            Pos2::new(card.response.rect.min.x + 4.0, card.response.rect.max.y),
+                                        );
+                                        ui.painter().rect_filled(strip, Rounding::same(2.0), accent);
+                                    }
+                                }
+                                if !rendered_any {
+                                    ui.add_space(16.0);
+                                    ui.vertical_centered(|ui| {
+                                        let msg = if self.running {
+                                            "Đang chạy tiến trình khôi phục… Kết quả sẽ hiện tại đây khi đạt 100%."
+                                        } else {
+                                            "Chưa có kết quả. Khi chạy xong 100%, thẻ kết quả và 2 nút mở nhanh sẽ hiển thị ở đây."
+                                        };
+                                        ui.label(txt(msg, 12.5, th.muted));
+                                    });
+                                }
+                            });
+                    });
+            });
+
+        // Không interact() phủ toàn khung để 2 nút trong thẻ KẾT QUẢ luôn nhận click bình thường.
         let clicked_in_log = ui.ctx().input(|i| {
             i.pointer.any_click()
                 && i.pointer
@@ -1574,15 +2008,24 @@ impl App {
             self.log_focused = true;
             ui.ctx().memory_mut(|m| m.surrender_focus(egui::Id::NULL));
         }
+        if do_copy {
+            self.copy_log(ui.ctx());
+        }
+        if do_clear_log {
+            self.log.clear();
+            self.log_selected_all = false;
+            if !self.running {
+                self.progress_anim = 0.0;
+            }
+        }
         if let Some(d) = open_dir { open_folder(&d); }
         if let Some(f) = open_mcp { open_file(&f); }
     }
 
-    fn modal_view(&mut self, ctx: &egui::Context) {
+    fn modal_view(&mut self, ctx: &egui::Context, th: &Theme) {
         if self.modal == Modal::None {
             return;
         }
-        // Lớp mờ phủ toàn cửa sổ.
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("modal_dim"))
             .fixed_pos(screen.min)
@@ -1590,8 +2033,11 @@ impl App {
             .show(ctx, |ui| {
                 let (rect, _) =
                     ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(140));
+                ui.painter().rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_black_alpha(if th.dark { 150 } else { 90 }),
+                );
             });
         let title = match self.modal {
             Modal::Locale => "Chưa đúng locale",
@@ -1604,13 +2050,19 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(
                 egui::Frame::none()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .rounding(Rounding::ZERO)
-                    .inner_margin(Margin::same(16.0)),
+                    .fill(th.panel)
+                    .stroke(Stroke::new(1.0_f32, th.border_strong))
+                    .rounding(Rounding::same(8.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 8.0),
+                        blur: 18.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(if th.dark { 140 } else { 60 }),
+                    })
+                    .inner_margin(Margin::same(18.0)),
             )
             .show(ctx, |ui| {
-                ui.set_max_width(400.0);
+                ui.set_max_width(410.0);
                 match self.modal {
                     Modal::Locale => {
                         ui.label(txt(
@@ -1619,20 +2071,20 @@ impl App {
                                 self.locale_name
                             ),
                             13.5,
-                            TEXT,
+                            th.text,
                         ));
                         ui.add_space(10.0);
                         ui.checkbox(
                             &mut self.locale_dont_ask,
-                            txt("Không hỏi lại lần sau", 12.5, MUTED),
+                            txt("Không hỏi lại lần sau", 12.5, th.muted),
                         );
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
                             let w = (ui.available_width() - 8.0) / 2.0;
-                            let change = egui::Button::new(txt_b("Đổi giúp tôi", 13.5, BG))
-                                .fill(AMBER)
+                            let change = egui::Button::new(txt_b("Đổi giúp tôi", 13.5, th.accent_text))
+                                .fill(th.accent)
                                 .stroke(Stroke::NONE)
-                                .rounding(Rounding::ZERO)
+                                .rounding(Rounding::same(4.0))
                                 .min_size(Vec2::new(w, 36.0));
                             if ui.add(change).clicked() {
                                 self.close_locale_modal(true);
@@ -1646,10 +2098,10 @@ impl App {
                                     )),
                                 }
                             }
-                            let later = egui::Button::new(txt("Để sau", 13.5, TEXT))
-                                .fill(PANEL)
-                                .stroke(Stroke::new(1.0_f32, BORDER))
-                                .rounding(Rounding::ZERO)
+                            let later = egui::Button::new(txt("Để sau", 13.5, th.text))
+                                .fill(th.panel_alt)
+                                .stroke(Stroke::new(1.0_f32, th.border))
+                                .rounding(Rounding::same(4.0))
                                 .min_size(Vec2::new(w, 36.0));
                             if ui.add(later).clicked() {
                                 self.close_locale_modal(false);
@@ -1658,23 +2110,23 @@ impl App {
                         });
                     }
                     Modal::About => {
-                        ui.label(txt_b("MCGS Recovery Tool", 15.0, TEXT));
+                        ui.label(txt_b("MCGS Recovery Tool", 15.5, th.text));
                         ui.label(txt(
                             format!("Phiên bản {}", env!("CARGO_PKG_VERSION")),
                             13.0,
-                            MUTED,
+                            th.muted,
                         ));
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.label(txt(
                             "Khôi phục project McgsPro .MCP từ backup HMI: backup đầy đủ lấy file gốc, backup không upload dịch ngược từ runtime.",
                             13.0,
-                            TEXT,
+                            th.text,
                         ));
-                        ui.add_space(14.0);
-                        let btn = egui::Button::new(txt_b("Đóng", 13.5, BG))
-                            .fill(AMBER)
+                        ui.add_space(16.0);
+                        let btn = egui::Button::new(txt_b("Đóng", 13.5, th.accent_text))
+                            .fill(th.accent)
                             .stroke(Stroke::NONE)
-                            .rounding(Rounding::ZERO)
+                            .rounding(Rounding::same(4.0))
                             .min_size(Vec2::new(ui.available_width(), 34.0));
                         if ui.add(btn).clicked() {
                             self.modal = Modal::None;
@@ -1686,84 +2138,179 @@ impl App {
     }
 }
 
+/// Khung nhóm kiểu WinForms GroupBox.
+fn group_box(ui: &mut egui::Ui, th: &Theme, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::none()
+        .fill(th.panel)
+        .stroke(Stroke::new(1.0_f32, th.border))
+        .rounding(Rounding::same(6.0))
+        .inner_margin(Margin::same(10.0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(txt_b(title, 12.0, th.muted));
+            ui.add_space(6.0);
+            body(ui);
+        });
+}
+
+/// Thẻ badge nhỏ dạng pill.
+fn pill_badge(ui: &mut egui::Ui, label: &str, text_color: Color32, fill: Color32, border: Color32) {
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, border))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::symmetric(7.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(txt_b(label, 11.0, text_color));
+        });
+}
+
+/// Ô thống kê nhỏ trong sidebar.
+fn stat_tile(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, count: usize, color: Color32) {
+    egui::Frame::none()
+        .fill(th.panel_alt)
+        .stroke(Stroke::new(1.0_f32, th.border))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(Margin::symmetric(8.0, 5.0))
+        .show(ui, |ui| {
+            ui.set_min_width((width - 18.0).max(40.0));
+            ui.vertical(|ui| {
+                ui.label(txt(label, 10.5, th.muted));
+                ui.label(txt_b(count.to_string(), 14.5, color));
+            });
+        });
+}
+
+/// Nút chuyển chế độ Sáng / Tối với icon vẽ vector sắc nét.
+fn theme_toggle_button(ui: &mut egui::Ui, th: &Theme) -> egui::Response {
+    let label = if th.dark { "Sáng" } else { "Tối" };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 22.0), egui::Sense::click());
+    let p = ui.painter();
+    let fill = if resp.hovered() { th.hover_bg } else { th.panel_alt };
+    p.rect_filled(rect, Rounding::same(11.0), fill);
+    p.rect_stroke(rect, Rounding::same(11.0), Stroke::new(1.0_f32, th.border));
+    let ic = Pos2::new(rect.min.x + 14.0, rect.center().y);
+    if th.dark {
+        // Icon mặt trời (chuyển sang Sáng)
+        p.circle_filled(ic, 4.0, th.accent);
+        for deg in [0.0_f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+            let rad = deg.to_radians();
+            let a = Pos2::new(ic.x + rad.cos() * 5.8, ic.y + rad.sin() * 5.8);
+            let b = Pos2::new(ic.x + rad.cos() * 7.5, ic.y + rad.sin() * 7.5);
+            p.line_segment([a, b], Stroke::new(1.2_f32, th.accent));
+        }
+    } else {
+        // Icon mặt trăng khuyết (chuyển sang Tối)
+        p.circle_filled(ic, 5.2, th.info);
+        p.circle_filled(Pos2::new(ic.x + 2.4, ic.y - 1.6), 4.4, fill);
+    }
+    p.text(
+        Pos2::new(rect.min.x + 26.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::new(11.5, FontFamily::Name("bold".into())),
+        th.text,
+    );
+    resp.on_hover_text(if th.dark {
+        "Chuyển sang giao diện Sáng"
+    } else {
+        "Chuyển sang giao diện Tối"
+    })
+}
+
+/// Nút nhỏ trong header khung Tiến độ & Kết quả.
+fn mini_header_button(ui: &mut egui::Ui, th: &Theme, label: &str, enabled: bool) -> egui::Response {
+    let btn = egui::Button::new(txt(label, 11.5, if enabled { th.text } else { th.muted }))
+        .fill(th.panel_alt)
+        .stroke(Stroke::new(1.0_f32, th.border))
+        .rounding(Rounding::same(4.0))
+        .min_size(Vec2::new(0.0, 24.0));
+    ui.add_enabled(enabled, btn)
+}
+
+/// Nút nhỏ 2 cột trong thẻ Thư mục xuất.
+fn compact_button(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, enabled: bool) -> egui::Response {
+    let btn = egui::Button::new(txt(label, 11.5, if enabled { th.text } else { th.muted }))
+        .fill(th.panel_alt)
+        .stroke(Stroke::new(1.0_f32, th.border))
+        .rounding(Rounding::same(4.0))
+        .min_size(Vec2::new(width, 28.0));
+    ui.add_enabled(enabled, btn)
+}
+
 /// Nút cột trái (Làm mới / Clear).
-fn side_button(ui: &mut egui::Ui, width: f32, label: &str, enabled: bool) -> egui::Response {
-    let btn = egui::Button::new(txt(label, 13.0, if enabled { TEXT } else { MUTED }))
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .rounding(Rounding::ZERO)
-        .min_size(Vec2::new(width, 36.0));
+fn side_button(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, enabled: bool) -> egui::Response {
+    let btn = egui::Button::new(txt(label, 12.0, if enabled { th.text } else { th.muted }))
+        .fill(th.panel_alt)
+        .stroke(Stroke::new(1.0_f32, th.border))
+        .rounding(Rounding::same(4.0))
+        .min_size(Vec2::new(width, 32.0));
     ui.add_enabled(enabled, btn)
 }
 
 /// Nút Chọn thư mục với icon thư mục vàng vẽ tay (hình học).
-fn folder_button(ui: &mut egui::Ui, width: f32, enabled: bool) -> egui::Response {
+fn folder_button(ui: &mut egui::Ui, th: &Theme, width: f32, enabled: bool) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, 44.0), egui::Sense::click());
+        ui.allocate_exact_size(Vec2::new(width, 40.0), egui::Sense::click());
     let p = ui.painter();
     let fill = if resp.hovered() && enabled {
-        Color32::from_rgb(0x36, 0x3b, 0x44)
+        th.hover_bg
     } else {
-        PANEL
+        th.panel_alt
     };
-    p.rect_filled(rect, Rounding::ZERO, fill);
-    p.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER));
-    // Icon thư mục: thân + tab, hai tông vàng.
+    p.rect_filled(rect, Rounding::same(4.0), fill);
+    p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, th.border_strong));
     let label_w = 118.0;
     let icon_x = rect.center().x - label_w / 2.0;
     let cy = rect.center().y;
-    let body = Rect::from_min_size(Pos2::new(icon_x, cy - 6.0), Vec2::new(20.0, 14.0));
-    p.rect_filled(body, Rounding::ZERO, Color32::from_rgb(0xe8, 0xa3, 0x3d));
-    let tab = Rect::from_min_size(Pos2::new(icon_x, cy - 9.0), Vec2::new(9.0, 4.0));
-    p.rect_filled(tab, Rounding::ZERO, Color32::from_rgb(0xe8, 0xa3, 0x3d));
-    let front = Rect::from_min_size(Pos2::new(icon_x, cy - 3.0), Vec2::new(20.0, 11.0));
-    p.rect_filled(front, Rounding::ZERO, Color32::from_rgb(0xff, 0xcf, 0x6b));
+    let body = Rect::from_min_size(Pos2::new(icon_x, cy - 6.0), Vec2::new(19.0, 13.0));
+    p.rect_filled(body, Rounding::same(2.0), Color32::from_rgb(0xe8, 0xa3, 0x3d));
+    let tab = Rect::from_min_size(Pos2::new(icon_x, cy - 9.0), Vec2::new(8.5, 4.0));
+    p.rect_filled(tab, Rounding::same(1.5), Color32::from_rgb(0xe8, 0xa3, 0x3d));
+    let front = Rect::from_min_size(Pos2::new(icon_x, cy - 3.0), Vec2::new(19.0, 10.0));
+    p.rect_filled(front, Rounding::same(2.0), Color32::from_rgb(0xff, 0xcf, 0x6b));
     p.text(
-        Pos2::new(icon_x + 27.0, cy),
+        Pos2::new(icon_x + 26.0, cy),
         egui::Align2::LEFT_CENTER,
         "Chọn thư mục",
-        FontId::new(14.0, FontFamily::Name("bold".into())),
-        if enabled { TEXT } else { MUTED },
+        FontId::new(13.5, FontFamily::Name("bold".into())),
+        if enabled { th.text } else { th.muted },
     );
     resp
 }
 
-/// Nút CHẠY hổ phách với icon tam giác play vẽ tay.
-fn run_button(ui: &mut egui::Ui, width: f32, enabled: bool) -> egui::Response {
+/// Nút CHẠY chính với icon tam giác play vẽ tay.
+fn run_button(ui: &mut egui::Ui, th: &Theme, width: f32, enabled: bool) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, 44.0), egui::Sense::click());
+        ui.allocate_exact_size(Vec2::new(width, 42.0), egui::Sense::click());
     let p = ui.painter();
     let fill = if !enabled {
-        Color32::from_rgb(0x8a, 0x5f, 0x16)
+        th.accent_disabled
     } else if resp.hovered() {
-        Color32::from_rgb(0xff, 0xb5, 0x3d)
+        th.accent_hover
     } else {
-        AMBER
+        th.accent
     };
-    p.rect_filled(rect, Rounding::ZERO, fill);
+    p.rect_filled(rect, Rounding::same(4.0), fill);
     let cy = rect.center().y;
-    let cx = rect.center().x - 34.0;
+    let cx = rect.center().x - 32.0;
     p.add(egui::Shape::convex_polygon(
         vec![
-            Pos2::new(cx, cy - 7.0),
-            Pos2::new(cx + 12.0, cy),
-            Pos2::new(cx, cy + 7.0),
+            Pos2::new(cx, cy - 6.5),
+            Pos2::new(cx + 11.0, cy),
+            Pos2::new(cx, cy + 6.5),
         ],
-        BG,
+        th.accent_text,
         Stroke::NONE,
     ));
     p.text(
-        Pos2::new(cx + 19.0, cy),
+        Pos2::new(cx + 18.0, cy),
         egui::Align2::LEFT_CENTER,
         "CHẠY",
-        FontId::new(15.0, FontFamily::Name("bold".into())),
-        BG,
+        FontId::new(14.5, FontFamily::Name("bold".into())),
+        th.accent_text,
     );
-    if enabled {
-        resp
-    } else {
-        resp
-    }
+    resp
 }
 
 fn create_app(

@@ -1,6 +1,6 @@
 [package]
 name = "mcgs-recovery-tool"
-version = "1.1.6"
+version = "1.1.7"
 edition = "2021"
 description = "Khôi phục project McgsPro .MCP từ backup HMI (đầy đủ / dịch ngược runtime)"
 

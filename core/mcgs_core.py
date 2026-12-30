@@ -320,9 +320,11 @@ def project_looks_locked(mcp_bytes):
     Project không khóa: header hằng MCGS-SET DOCUMENT xuất hiện nguyên
     văn trong mọi blob cửa sổ/thiết bị/control (mẫu thật: 43-45 lần).
     Project khóa: 64 byte đầu mỗi blob bị mã hóa nên mẫu đầy đủ biến
-    mất hoàn toàn (mẫu khóa thật: 0 lần). Không thấy mẫu nào -> coi
-    như khóa/lạ và đi đường dumpfull để kiểm chứng kỹ.
+    mất hoàn toàn, HOẶC file Jet vẫn còn trang rác cũ chứa mẫu nhưng
+    bảng System mang dòng ASCII `VERSION` đánh dấu định dạng khóa.
     """
+    if b"VERSION" in mcp_bytes:
+        return True
     return not any(mcp_bytes.count(t) for t in
                    set(HEADER_TEMPLATES.values()))
 
@@ -401,26 +403,26 @@ def unlock_seed(seed, runtime_accessright):
             raise SystemExit(
                 "Stgy bị mã hóa nhưng không có StgyAndTrigger "
                 "plaintext để khôi phục header")
-    # ACCESSRIGHT: encrypted whole; restore runtime plaintext copy.
+    # ACCESSRIGHT: encrypted whole (và bản runtime MCGS_ACCESSRIGHT ở
+    # McgsPro 3.3.2 vẫn mang cờ mật khẩu gốc khiến McgsPro 3.3.6 tự
+    # mã hóa lại file ngay khi mở). Bỏ dòng ACCESSRIGHT khi project bị
+    # khóa mật khẩu để mở thẳng không hỏi mật khẩu (đã kiểm chứng).
+    drop_accessright = False
     acc_row = by_name.get("ACCESSRIGHT")
     if acc_row is not None:
         raw = _blob_bytes(acc_row.get("lbContext"))
         if raw is not None and not raw.startswith(b"\xff\xfe\xff"):
-            if not runtime_accessright:
-                raise SystemExit(
-                    "Project có mật khẩu nhưng backup thiếu object "
-                    "runtime MCGS_ACCESSRIGHT để khôi phục "
-                    "ACCESSRIGHT; cần thư mục backup đầy đủ "
-                    "(context.dat/index.dat), không chỉ "
-                    "#BKCompreProj.bin")
-            _set_blob(acc_row, "lbContext", runtime_accessright)
+            drop_accessright = True
             stats["accessright"] = True
     # VERSION row marks the password-encrypted format; original
     # unprotected projects do not carry it.
     kept = []
     for row in sys_rows:
-        if str(row.get("strName") or "") == "VERSION":
+        name = str(row.get("strName") or "")
+        if name == "VERSION":
             stats["version_row"] = True
+        elif name == "ACCESSRIGHT" and drop_accessright:
+            continue
         else:
             kept.append(row)
     if "System" in seed:

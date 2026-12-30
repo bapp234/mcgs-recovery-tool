@@ -298,7 +298,7 @@ def seed_blob(seed, table, name):
     raise KeyError(f"seed {table}/{name} not found")
 
 
-def build_system_rows(args, seed, objects, blobs, recipe_name):
+def build_system_rows(args, seed, objects, blobs, recipes):
     """System rows in sample iID order; TYPEINFO (10) from the 3.3.6
     template by default (see module docstring: plugin controls do not
     render without it), --typeinfo-blob overrides, --no-typeinfo omits."""
@@ -341,17 +341,26 @@ def build_system_rows(args, seed, objects, blobs, recipe_name):
         rows.append((10, "TYPEINFO", typeinfo))
     rows += [
         (11, "ObjData", blobs["ObjData"]),
-        (12, "MCGS_RECIPE_DATA",
-         struct.pack("<I", 1) + etext(recipe_name)),
+    ]
+    if recipes:
+        rows.append((
+            12,
+            "MCGS_RECIPE_DATA",
+            struct.pack("<I", len(recipes)) + b"".join(etext(n) for n, _ in recipes),
+        ))
+    rows += [
         (13, "MCGSLINGUIST", blobs["MCGSLINGUIST"]),
         (14, "MCGS_DATABASECONNECT_DATA",
          seed_blob(seed, "System", "MCGS_DATABASECONNECT_DATA")),
         (15, "MCGSEXPIRY", seed_blob(seed, "System", "MCGSEXPIRY")),
-        (16, "ACCESSRIGHT",
-         find_object(objects, "MCGS_ACCESSRIGHT.bin").read_bytes()),
-        (17, "StgyAndTrigger", blobs["StgyAndTrigger"]),
-        (18, f"MCGS_RECIPE_{recipe_name}", blobs["RECIPE"]),
     ]
+    acc_hits = sorted(p for p in objects.glob("*MCGS_ACCESSRIGHT.bin")
+                      if ".raw." not in p.name)
+    if acc_hits:
+        rows.append((16, "ACCESSRIGHT", acc_hits[0].read_bytes()))
+    rows.append((17, "StgyAndTrigger", blobs["StgyAndTrigger"]))
+    for idx, (rname, rblob) in enumerate(recipes):
+        rows.append((18 + idx, f"MCGS_RECIPE_{rname}", rblob))
     return [{"iID": i, "strName": n, "lbContext": b} for i, n, b in rows]
 
 
@@ -494,16 +503,18 @@ def main():
                   "strNote": u["strNote"] or None, "iTemp1": u["iTemp1"],
                   "iTemp2": u["iTemp2"], "iAccessRight": u["iAccessRight"]}
                  for u in users]
-    # 6) Recipe
+    # 6) Recipe (0, 1 hoặc nhiều bảng Recipe)
+    recipes = []
     if args.recipe_blob:
-        recipe_name, recipe_blob = "GR1", Path(args.recipe_blob).read_bytes()
+        recipes.append(("GR1", Path(args.recipe_blob).read_bytes()))
     else:
-        recipe_file = sorted(p for p in args.objects.glob("*MCGS_RECIPE_*.bin")
-                             if ".raw." not in p.name)
-        if len(recipe_file) != 1:
-            raise SystemExit(f"cần đúng 1 object MCGS_RECIPE_*, thấy {recipe_file}")
-        recipe_name, recipe_blob = recipe_editor_blob(
-            recipe_file[0].read_bytes())
+        recipe_files = sorted(p for p in args.objects.glob("*MCGS_RECIPE_*.bin")
+                              if ".raw." not in p.name)
+        for rf in recipe_files:
+            try:
+                recipes.append(recipe_editor_blob(rf.read_bytes()))
+            except Exception as exc:
+                print(f"CẢNH BÁO: bỏ qua recipe '{rf.name}' ({exc}) để tiếp tục khôi phục.")
 
     seed = json.loads(args.seed.read_text(encoding="utf-8"))
     blobs = {
@@ -512,7 +523,6 @@ def main():
         "MCGSLINGUIST": (work / "language/MCGSLINGUIST.bin").read_bytes(),
         "StgyAndTrigger":
             (work / "strategy/System_StgyAndTrigger.bin").read_bytes(),
-        "RECIPE": recipe_blob,
     }
     rows_by_table = {
         "Alarm": [], "Data": [], "DDEConnection": [],
@@ -524,7 +534,7 @@ def main():
                   .read_bytes(),
                   "iDeleteFlag": None, "iCompileFlag": 1}],
         "System": build_system_rows(args, seed, args.objects, blobs,
-                                    recipe_name),
+                                    recipes),
         "Trigger": trigger_rows,
         "WndControl": [{"iID": 1, "strName": "主控窗口", "strNote": None,
                         "lbObjects": (work / "blobs/WndControl.bin")

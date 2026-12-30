@@ -157,9 +157,22 @@ def parse_groupuser(b,keep_password_hash=False):
                           iTemp1=tail[0],iTemp2=tail[1],iAccessRight=tail[2]))
     c.done(); return groups,users
 
+def _ver_tuple(ver):
+    import re
+    m = re.search(r'(\d+)\.(\d+)\.(\d+)', ver or '')
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
 def parse_version(b):
     c=Cur(b); s=c.text(); c.done()
-    return s,(s+'\0').encode('utf-16le')
+    # Rebuild dùng schema McgsPro 3.3.6; nếu backup gốc từ đời cao hơn
+    # (vd 3.5.1) thì chuẩn hóa MCGSVER về 3.3.6.6354 SP1.3 để mở được
+    # trên cả McgsPro 3.3.6 lẫn bản mới hơn.
+    out_ver = s
+    if _ver_tuple(s) > (3, 3, 6):
+        out_ver = 'McgsPro 3.3.6.6354 SP1.3'
+        print(f"CẢNH BÁO: backup gốc tạo bằng '{s}' (cao hơn 3.3.6) — "
+              f"đã chuẩn hóa MCGSVER về '{out_ver}' để mở được trên McgsPro 3.3.6.")
+    return s,(out_ver+'\0').encode('utf-16le')
 
 def parse_identify(b):
     c=Cur(b); a=c.text(); flag=c.take(1)[0]; d=c.text(); e=c.text(); c.done()
@@ -178,19 +191,27 @@ def main():
         hits=sorted(src.glob('*'+suffix))
         if len(hits)!=1: raise SystemExit(f'expected one *{suffix}, got {hits}')
         return hits[0].read_bytes()
-    l0=parse_runtime_language(find('language_0.bin'))
-    l1=parse_runtime_language(find('language_1.bin'))
+    def find_opt(suffix):
+        hits=sorted(src.glob('*'+suffix))
+        return hits[0].read_bytes() if hits else None
+    b0=find_opt('language_0.bin')
+    b1=find_opt('language_1.bin')
+    l0=parse_runtime_language(b0) if b0 is not None else []
+    l1=parse_runtime_language(b1) if b1 is not None else list(l0)
     tmpl=Path(a.linguist_template).read_bytes() if a.linguist_template else None
     (out/'MCGSLINGUIST.bin').write_bytes(build_linguist(l0,l1,tmpl))
     groups,users=parse_groupuser(find('MCGS_GROUPUSER.bin'),
                                  keep_password_hash=a.keep_password_hash)
     (out/'SecurityGroup.json').write_text(json.dumps(groups,ensure_ascii=False,indent=2),encoding='utf-8')
     (out/'SecurityUser.json').write_text(json.dumps(users,ensure_ascii=False,indent=2),encoding='utf-8')
-    (out/'language_font.json').write_text(json.dumps(parse_font(find('language_font.bin')),ensure_ascii=False,indent=2),encoding='utf-8')
+    bf=find_opt('language_font.bin')
+    (out/'language_font.json').write_text(json.dumps(parse_font(bf) if bf else {},ensure_ascii=False,indent=2),encoding='utf-8')
     ver,blob=parse_version(find('MCGS_VERSION.bin'))
     (out/'MCGSVER.bin').write_bytes(blob)
-    meta=dict(version=ver,expiry_runtime=find('MCGS_EXPIRY.bin').hex(),
-              project_identify=parse_identify(find('MCGS_PROJECTIDENTIFY.bin')),
+    bexp=find_opt('MCGS_EXPIRY.bin')
+    bid=find_opt('MCGS_PROJECTIDENTIFY.bin')
+    meta=dict(version=ver,expiry_runtime=bexp.hex() if bexp else '',
+              project_identify=parse_identify(bid) if bid else {},
               language_entries=len(l0),groups=len(groups),users=len(users))
     (out/'meta.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
     print(json.dumps(meta,ensure_ascii=False))

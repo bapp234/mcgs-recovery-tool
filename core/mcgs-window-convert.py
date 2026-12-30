@@ -627,10 +627,16 @@ def convert_control(kind, code, payload, fonts=None, ctx=None, stats=None):
             return convert_misc(kind, payload, fonts,
                                 allow_animation_loss=True,
                                 var_names=variables or None)
+        raise ValueError(f"unsupported control type={kind:#x}")
     except Exception as exc:
         if stats is not None:
             stats.append((kind, repr(exc)))
-        # fall through to legacy envelope conversion (counted as fallback)
+        # Không ghi envelope thô cho control chưa hỗ trợ / lỗi định dạng vì
+        # sai cấu trúc nhị phân sẽ làm McgsPro 3.3.6 crash ngay khi mở file.
+        # Đẩy lỗi ra ngoài để convert() bỏ qua mềm riêng control lỗi.
+        if kind not in (0x5002, 0x5004):
+            raise
+        # fall through to legacy envelope conversion (only simple shapes)
     rect_pen_brush, name, content, tail = split_common(kind, code, payload)
     style = 256 if kind in LINK_STYLE_TYPES else 0
     out = struct.pack("<f", VERSION_FLOAT.get(kind, 1.0))
@@ -656,7 +662,7 @@ def convert(data, fonts=None, ctx=None, stats=None):
     if ctx.get("replace_plugins"):
         donor = find_label_donor(win["controls"]) or ctx.get("fallback_donor")
     out = bytearray(DOC_PREFIX)
-    out += struct.pack("<I", len(win["controls"]))
+    converted_items = []
     for kind, code, payload in win["controls"]:
         out_kind = kind
         converted = None
@@ -680,7 +686,19 @@ def convert(data, fonts=None, ctx=None, stats=None):
                     if stats is not None:
                         stats.append(("plugin_replace_failed", repr(exc)))
         if converted is None:
-            converted = convert_control(kind, code, payload, fonts, ctx, stats)
+            try:
+                converted = convert_control(kind, code, payload, fonts, ctx, stats)
+            except Exception as exc:
+                if stats is not None:
+                    stats.append((kind, f"skipped:{exc!r}"))
+                print(
+                    f"CẢNH BÁO: bỏ qua 1 control chưa hỗ trợ (type={kind:#x}, {exc}) "
+                    f"trong cửa sổ '{win.get('name', '?')}' để tiếp tục khôi phục."
+                )
+                continue
+        converted_items.append((out_kind, converted))
+    out += struct.pack("<I", len(converted_items))
+    for out_kind, converted in converted_items:
         if len(converted) < 0xFFFF:
             out += struct.pack("<IH", out_kind, len(converted))
         else:

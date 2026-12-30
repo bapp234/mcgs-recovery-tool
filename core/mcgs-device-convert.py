@@ -213,7 +213,49 @@ def _register_definitions(blob, def_start):
     return groups, cursor.pos
 
 
+def _summarize_dev_header(runtime):
+    """Đọc nhẹ tên thiết bị cha/driver/số kênh để báo cảnh báo khi fallback."""
+    try:
+        c = Cursor(runtime)
+        if c.u8() != 2:
+            return None
+        c.u32(); c.u32(); c.u32()
+        parent_name, _ = c.text(), c.text()
+        c.u32(); c.u32(); c.u32()
+        _, driver = c.text(), c.text()
+        c.u32()
+        driver_path = c.path()
+        c.take(12)
+        ch = 0
+        while _channel_record(c) is not None:
+            ch += 1
+        return parent_name, driver, driver_path, ch
+    except Exception:
+        return None
+
+
 def convert_device(runtime, objdata):
+    try:
+        return _convert_device_exact(runtime, objdata)
+    except (ValueError, IndexError, KeyError, struct.error, UnicodeError) as exc:
+        info = _summarize_dev_header(runtime)
+        if info:
+            parent_name, driver, driver_path, ch = info
+            print(
+                f"CẢNH BÁO: driver thiết bị '{driver}' ({parent_name}, {ch} kênh, "
+                f"{driver_path}) chưa hỗ trợ dịch ngược tự động ({exc}) — tạm để "
+                "cửa sổ thiết bị trống để khôi phục trọn vẹn cửa sổ/biến/chiến lược "
+                "(thêm lại driver thủ công trong McgsPro)."
+            )
+        else:
+            print(
+                f"CẢNH BÁO: cấu trúc MCGS_DEV không tương thích bộ dịch ngược tự động "
+                f"({exc}) — tạm để cửa sổ thiết bị trống để khôi phục phần còn lại."
+            )
+        return bytes(DOC_HEADER + b"\x00\x00")
+
+
+def _convert_device_exact(runtime, objdata):
     names = objdata_names(objdata)
     c = Cursor(runtime)
     if c.u8() != 2:
