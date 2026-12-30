@@ -16,7 +16,7 @@ if exist dist\admin\mcgs-keygen.exe set KEYGEN=dist\admin\mcgs-keygen.exe
 if "%KEYGEN%"=="" if exist target\debug\mcgs-keygen.exe set KEYGEN=target\debug\mcgs-keygen.exe
 
 if not "%KEYGEN%"=="" (
-  for /f "usebackq delims=" %%K in (`"%KEYGEN%" issue "%KEYFILE%" "%MACHINE%"`) do set ISSUED=%%K
+  for /f "usebackq delims=" %%K in (`""%KEYGEN%" issue "%KEYFILE%" "%MACHINE%""`) do set ISSUED=%%K
 ) else (
   for /f "usebackq delims=" %%K in (`cargo run --quiet --bin mcgs-keygen -- issue "%KEYFILE%" "%MACHINE%"`) do set ISSUED=%%K
 )

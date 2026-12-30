@@ -2,6 +2,7 @@
 // Endpoints:
 //   GET  /health         -> { ok: true }
 //   POST /activate       -> { key, machine_id } -> { ok, token (MCGS1...), expires_unix, offline_until, switched }
+//   POST /bind-usb       -> { key, usb_id } -> { ok, token (MCGS1...), expires_unix, switched }
 //   POST /admin/create   -> (Bearer ADMIN_SECRET) { days?, note?, max_switches_30d? } -> { ok, key, days, note }
 //   POST /admin/revoke   -> (Bearer ADMIN_SECRET) { key, revoked? } -> { ok, key, revoked }
 //   GET  /admin/list     -> (Bearer ADMIN_SECRET) -> { ok, items }
@@ -163,6 +164,88 @@ export default {
         token,
         expires_unix: rec.expires_at || 0,
         offline_until: offlineUntil,
+        switched,
+      });
+    }
+
+    if (request.method === "POST" && path === "/bind-usb") {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: "Dữ liệu yêu cầu không hợp lệ." }, 400);
+      }
+      const shortKey = normalizeShortKey(body.key);
+      const usbId = (body.usb_id || "").trim().toUpperCase();
+      if (!shortKey || !usbId || !usbId.startsWith("USB-") || usbId.length < 12) {
+        return json({ error: "Thiếu mã key hoặc mã USB không hợp lệ." }, 400);
+      }
+      const kvKey = `lic:${shortKey}`;
+      const raw = await env.LICENSES.get(kvKey);
+      if (!raw) {
+        return json({ error: "Mã key không tồn tại." }, 404);
+      }
+      const rec = JSON.parse(raw);
+      if (rec.revoked) {
+        return json({ error: "Mã key này đã bị khóa/thu hồi. Liên hệ người bán." }, 403);
+      }
+      const now = Math.floor(Date.now() / 1000);
+      if (!rec.activated_at) {
+        rec.activated_at = now;
+        rec.expires_at = rec.days > 0 ? now + rec.days * 86400 : 0;
+      }
+      if (rec.expires_at > 0 && now > rec.expires_at) {
+        return json({ error: "Mã key đã hết hạn sử dụng. Liên hệ người bán để gia hạn." }, 403);
+      }
+
+      let switched = false;
+      const maxDevices = typeof rec.max_devices === "number" ? rec.max_devices : 3;
+      const machines = Array.isArray(rec.machines)
+        ? rec.machines
+        : (rec.machine_id ? [rec.machine_id] : []);
+
+      if (!machines.includes(usbId)) {
+        if (maxDevices === 0 || machines.length < maxDevices) {
+          machines.push(usbId);
+        } else {
+          const window30d = now - 30 * 86400;
+          const recent = (rec.switches || []).filter((ts) => ts >= window30d);
+          const maxSw = rec.max_switches_30d || 5;
+          if (recent.length >= maxSw) {
+            return json({
+              error: `Mã key đã đạt giới hạn chuyển thiết bị (${maxSw} lần trong 30 ngày). Liên hệ hỗ trợ.`,
+            }, 429);
+          }
+          recent.push(now);
+          rec.switches = recent;
+          machines.shift();
+          machines.push(usbId);
+          switched = true;
+        }
+      }
+      rec.machines = machines;
+      rec.last_seen = now;
+      await env.LICENSES.put(kvKey, JSON.stringify(rec));
+
+      if (!env.MCGS_LICENSE_PRIVATE_KEY) {
+        return json({ error: "Server chưa được cấu hình khóa ký bản quyền." }, 500);
+      }
+
+      // USB Key dùng offline 100% theo hạn expires_unix của key (không giới hạn 30 ngày).
+      const payload = {
+        product: "mcgs-recovery",
+        machine: usbId,
+        plan: "full",
+        issued_unix: now,
+        expires_unix: rec.expires_at || 0,
+        offline_until: 0,
+        short_key: shortKey,
+      };
+      const token = await signLicenseToken(env.MCGS_LICENSE_PRIVATE_KEY, payload);
+      return json({
+        ok: true,
+        token,
+        expires_unix: rec.expires_at || 0,
         switched,
       });
     }

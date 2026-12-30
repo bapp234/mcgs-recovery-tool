@@ -9,6 +9,128 @@ fn license_api_url() -> String {
     crate::obf!("https://mcgs-license.hoangsang998.workers.dev/activate")
 }
 
+fn bind_usb_api_url() -> String {
+    crate::obf!("https://mcgs-license.hoangsang998.workers.dev/bind-usb")
+}
+
+#[cfg(target_os = "windows")]
+mod dpapi {
+    use std::ptr;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut std::ffi::c_void,
+            p_prompt_struct: *mut std::ffi::c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut std::ffi::c_void,
+            p_prompt_struct: *mut std::ffi::c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+    const ENTROPY: &[u8] = b"MCGS-REC-DPAPI-V1";
+
+    pub fn protect(plain: &[u8]) -> Option<Vec<u8>> {
+        let mut inp = plain.to_vec();
+        let mut ent = ENTROPY.to_vec();
+        let blob_in = DataBlob {
+            cb_data: inp.len() as u32,
+            pb_data: inp.as_mut_ptr(),
+        };
+        let blob_ent = DataBlob {
+            cb_data: ent.len() as u32,
+            pb_data: ent.as_mut_ptr(),
+        };
+        let mut blob_out = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &blob_in,
+                ptr::null(),
+                &blob_ent,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut blob_out,
+            )
+        };
+        if ok == 0 || blob_out.pb_data.is_null() {
+            return None;
+        }
+        let res = unsafe {
+            std::slice::from_raw_parts(blob_out.pb_data, blob_out.cb_data as usize).to_vec()
+        };
+        unsafe {
+            LocalFree(blob_out.pb_data as *mut std::ffi::c_void);
+        }
+        Some(res)
+    }
+
+    pub fn unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
+        let mut inp = cipher.to_vec();
+        let mut ent = ENTROPY.to_vec();
+        let blob_in = DataBlob {
+            cb_data: inp.len() as u32,
+            pb_data: inp.as_mut_ptr(),
+        };
+        let blob_ent = DataBlob {
+            cb_data: ent.len() as u32,
+            pb_data: ent.as_mut_ptr(),
+        };
+        let mut blob_out = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &blob_in,
+                ptr::null_mut(),
+                &blob_ent,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut blob_out,
+            )
+        };
+        if ok == 0 || blob_out.pb_data.is_null() {
+            return None;
+        }
+        let res = unsafe {
+            std::slice::from_raw_parts(blob_out.pb_data, blob_out.cb_data as usize).to_vec()
+        };
+        unsafe {
+            LocalFree(blob_out.pb_data as *mut std::ffi::c_void);
+        }
+        Some(res)
+    }
+}
+
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -81,20 +203,36 @@ pub fn list_usb_drives() -> Vec<UsbDriveInfo> {
     {
         let script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
-Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' } | ForEach-Object {
-    $d = $_
-    $ser = if ($d.SerialNumber) { $d.SerialNumber.Trim() } else { '' }
-    if (-not $ser -and $d.PNPDeviceID) {
-        $parts = $d.PNPDeviceID -split '\\'
-        if ($parts.Length -ge 3) { $ser = $parts[2] }
+$seen = @{}
+Get-Disk | Where-Object { $_.BusType -eq 'USB' } | ForEach-Object {
+    $disk = $_
+    $ser = if ($disk.SerialNumber) { $disk.SerialNumber.Trim() } else { '' }
+    $model = if ($disk.FriendlyName) { $disk.FriendlyName.Trim() } else { 'USB Drive' }
+    Get-Partition -DiskNumber $disk.Number | Where-Object { $_.DriveLetter } | ForEach-Object {
+        $drv = "$($_.DriveLetter):"
+        if (-not $seen.ContainsKey($drv)) {
+            $seen[$drv] = $true
+            Write-Output "$drv|$ser|$model"
+        }
     }
-    $model = if ($d.Model) { $d.Model.Trim() } else { 'USB Drive' }
-    $parts = Get-CimAssociatedInstance -InputObject $d -ResultClassName Win32_DiskPartition
-    foreach ($p in $parts) {
-        $lds = Get-CimAssociatedInstance -InputObject $p -ResultClassName Win32_LogicalDisk
-        foreach ($ld in $lds) {
-            if ($ld.DeviceID) {
-                Write-Output "$($ld.DeviceID)|$ser|$model"
+}
+if ($seen.Count -eq 0) {
+    Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' } | ForEach-Object {
+        $d = $_
+        $ser = if ($d.SerialNumber) { $d.SerialNumber.Trim() } else { '' }
+        if (-not $ser -and $d.PNPDeviceID) {
+            $parts = $d.PNPDeviceID -split '\\'
+            if ($parts.Length -ge 3) { $ser = $parts[2] }
+        }
+        $model = if ($d.Model) { $d.Model.Trim() } else { 'USB Drive' }
+        $parts = Get-CimAssociatedInstance -InputObject $d -ResultClassName Win32_DiskPartition
+        foreach ($p in $parts) {
+            $lds = Get-CimAssociatedInstance -InputObject $p -ResultClassName Win32_LogicalDisk
+            foreach ($ld in $lds) {
+                if ($ld.DeviceID -and -not $seen.ContainsKey($ld.DeviceID)) {
+                    $seen[$ld.DeviceID] = $true
+                    Write-Output "$($ld.DeviceID)|$ser|$model"
+                }
             }
         }
     }
@@ -196,23 +334,122 @@ pub fn machine_id() -> String {
     format!("{}-{}-{}-{}",&h[0..5],&h[5..10],&h[10..15],&h[15..20])
 }
 
-fn state_path() -> PathBuf {
-    if let Ok(v)=std::env::var("MCGS_LICENSE_STATE") { return PathBuf::from(v); }
-    #[cfg(target_os="windows")]
-    if let Ok(v)=std::env::var("APPDATA") { return PathBuf::from(v).join(crate::obf!("MCGSRecovery")).join(crate::obf!("license.json")); }
-    if let Ok(v)=std::env::var("XDG_DATA_HOME") { return PathBuf::from(v).join("mcgs-recovery").join("license.json"); }
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_|".".into())).join(".local/share/mcgs-recovery/license.json")
+fn legacy_state_path() -> PathBuf {
+    if let Ok(v) = std::env::var("MCGS_LICENSE_STATE") {
+        return PathBuf::from(v);
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(v) = std::env::var("APPDATA") {
+        return PathBuf::from(v)
+            .join(crate::obf!("MCGSRecovery"))
+            .join(crate::obf!("license.json"));
+    }
+    if let Ok(v) = std::env::var("XDG_DATA_HOME") {
+        return PathBuf::from(v).join("mcgs-recovery").join("license.json");
+    }
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+        .join(".local/share/mcgs-recovery/license.json")
 }
 
-fn read_json() -> serde_json::Value {
-    std::fs::read_to_string(state_path()).ok()
+fn secret_path() -> PathBuf {
+    if let Ok(v) = std::env::var("MCGS_LICENSE_STATE") {
+        return PathBuf::from(v).with_extension("dat");
+    }
+    legacy_state_path().with_file_name(crate::obf!("license.dat"))
+}
+
+fn settings_path() -> PathBuf {
+    if let Ok(v) = std::env::var("MCGS_LICENSE_STATE") {
+        return PathBuf::from(v).with_file_name("settings.json");
+    }
+    legacy_state_path().with_file_name("settings.json")
+}
+
+fn migrate_legacy_if_needed() {
+    let legacy = legacy_state_path();
+    if !legacy.exists() {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(&legacy) else {
+        return;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let Some(obj) = v.as_object() else {
+        return;
+    };
+    let mut sec = serde_json::Map::new();
+    let mut cfg = read_settings_raw();
+    for (k, val) in obj {
+        if matches!(k.as_str(), "license_key" | "short_key" | "demo_used") {
+            sec.insert(k.clone(), val.clone());
+        } else if let Some(m) = cfg.as_object_mut() {
+            m.entry(k.clone()).or_insert_with(|| val.clone());
+        }
+    }
+    if !sec.is_empty() && !secret_path().exists() {
+        write_secret(&serde_json::Value::Object(sec));
+    }
+    if cfg.as_object().is_some_and(|m| !m.is_empty()) {
+        write_settings_raw(&cfg);
+    }
+    let _ = std::fs::remove_file(&legacy);
+}
+
+fn read_secret() -> serde_json::Value {
+    migrate_legacy_if_needed();
+    let Ok(bytes) = std::fs::read(secret_path()) else {
+        return serde_json::json!({});
+    };
+    #[cfg(target_os = "windows")]
+    let plain = match dpapi::unprotect(&bytes) {
+        Some(p) => p,
+        None => return serde_json::json!({}),
+    };
+    #[cfg(not(target_os = "windows"))]
+    let plain = bytes;
+    serde_json::from_slice(&plain).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+fn write_secret(v: &serde_json::Value) {
+    let p = secret_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(plain) = serde_json::to_vec(v) else {
+        return;
+    };
+    #[cfg(target_os = "windows")]
+    let data = match dpapi::protect(&plain) {
+        Some(c) => c,
+        None => return,
+    };
+    #[cfg(not(target_os = "windows"))]
+    let data = plain;
+    let _ = std::fs::write(p, data);
+}
+
+fn read_settings_raw() -> serde_json::Value {
+    std::fs::read_to_string(settings_path())
+        .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| serde_json::json!({}))
 }
-fn write_json(v:&serde_json::Value) {
-    let p=state_path();
-    if let Some(parent)=p.parent() { let _=std::fs::create_dir_all(parent); }
-    let _=std::fs::write(p, serde_json::to_string_pretty(v).unwrap_or_default());
+
+fn write_settings_raw(v: &serde_json::Value) {
+    let p = settings_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(p, serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+fn read_json() -> serde_json::Value {
+    read_secret()
+}
+fn write_json(v: &serde_json::Value) {
+    write_secret(v);
 }
 
 /// Chuẩn hoá key khách dán vào: bỏ mọi khoảng trắng/xuống dòng/tab
@@ -270,13 +507,7 @@ pub fn verify_key(key: &str, expected_machine: &str) -> Result<(), String> {
     verify_key_meta(key, expected_machine).map(|_| ())
 }
 
-fn activate_online(short_key: &str, machine_id: &str) -> Result<String, String> {
-    let body = serde_json::json!({
-        "key": short_key.to_ascii_uppercase(),
-        "machine_id": machine_id.to_ascii_uppercase(),
-    })
-    .to_string();
-    let url = license_api_url();
+fn post_license_api(url: &str, body: &str) -> Result<String, String> {
     let mut cmd = std::process::Command::new(if cfg!(target_os = "windows") { "curl.exe" } else { "curl" });
     crate::no_window(&mut cmd);
     let out = cmd
@@ -289,11 +520,11 @@ fn activate_online(short_key: &str, machine_id: &str) -> Result<String, String> 
             "-H",
             "Content-Type: application/json",
             "--data-raw",
-            &body,
-            &url,
+            body,
+            url,
         ])
         .output()
-        .map_err(|e| format!("Không gọi được curl để kích hoạt online: {e}"))?;
+        .map_err(|e| format!("Không gọi được curl để kết nối máy chủ bản quyền: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if text.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -304,8 +535,37 @@ fn activate_online(short_key: &str, machine_id: &str) -> Result<String, String> 
     if let Some(tok) = v["token"].as_str() {
         return Ok(tok.to_string());
     }
-    let msg = v["error"].as_str().unwrap_or("Kích hoạt online thất bại.");
+    let msg = v["error"].as_str().unwrap_or("Yêu cầu bản quyền online thất bại.");
     Err(msg.to_string())
+}
+
+fn activate_online(short_key: &str, machine_id: &str) -> Result<String, String> {
+    let body = serde_json::json!({
+        "key": short_key.to_ascii_uppercase(),
+        "machine_id": machine_id.to_ascii_uppercase(),
+    })
+    .to_string();
+    post_license_api(&license_api_url(), &body)
+}
+
+/// Gọi Worker `/bind-usb` bằng `short_key` đang kích hoạt, ký key offline gắn cứng
+/// với `usb_id` và ghi thẳng thành `<drive>\mcgs-license.key`.
+pub fn bind_usb_online(short_key: &str, drive: &str, usb_id: &str) -> Result<PathBuf, String> {
+    let sk = normalize_key(short_key).to_ascii_uppercase();
+    if !is_short_key(&sk) {
+        return Err("Chưa có mã bản quyền online (MCGS-...) để cấp khóa USB.".into());
+    }
+    let body = serde_json::json!({
+        "key": sk,
+        "usb_id": usb_id.to_ascii_uppercase(),
+    })
+    .to_string();
+    let token = post_license_api(&bind_usb_api_url(), &body)?;
+    verify_key_meta(&token, usb_id)?;
+    let key_path = PathBuf::from(format!("{drive}\\")).join("mcgs-license.key");
+    std::fs::write(&key_path, &token)
+        .map_err(|e| format!("Không ghi được file lên USB {drive}: {e}"))?;
+    Ok(key_path)
 }
 
 pub fn load_state() -> LicenseState {
@@ -446,22 +706,23 @@ pub fn record_demo_success() -> LicenseState {
 
 
 // ---------------------------------------------------------- settings
-// Cài đặt chung lưu cùng license.json: thư mục xuất đã chọn (nhớ
-// một lần), lựa chọn "không hỏi lại" của modal locale.
+// Cài đặt giao diện/đường dẫn lưu riêng ở settings.json (không chứa key).
 
 pub fn get_setting(key: &str) -> Option<serde_json::Value> {
-    read_json().get(key).cloned()
+    migrate_legacy_if_needed();
+    read_settings_raw().get(key).cloned()
 }
 
 pub fn set_setting(key: &str, value: serde_json::Value) {
-    let mut v = read_json();
+    migrate_legacy_if_needed();
+    let mut v = read_settings_raw();
     v[key] = value;
-    write_json(&v);
+    write_settings_raw(&v);
 }
 
 /// Thư mục cấu hình (%APPDATA%\MCGSRecovery trên Windows).
 pub fn config_dir() -> PathBuf {
-    state_path()
+    legacy_state_path()
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."))

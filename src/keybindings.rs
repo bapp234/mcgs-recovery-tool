@@ -114,7 +114,7 @@ impl Default for KeyBindings {
             run: vec![Binding::parse("F5").unwrap(), Binding::parse("Ctrl+Enter").unwrap()],
             menu_file: p("Alt+F"),
             menu_activate: p("Alt+K"),
-            menu_help: p("Alt+H"),
+            menu_help: p("Alt+U"),
             clear_log: p("Ctrl+L"),
             refresh: p("Ctrl+R"),
             clear_all: p("Ctrl+Shift+Delete"),
@@ -146,7 +146,7 @@ const DEFAULT_JSON: &str = r#"{
   "run": ["F5", "Ctrl+Enter"],
   "menu_file": "Alt+F",
   "menu_activate": "Alt+K",
-  "menu_help": "Alt+H",
+  "menu_help": "Alt+U",
   "clear_log": "Ctrl+L",
   "refresh": "Ctrl+R",
   "clear_all": "Ctrl+Shift+Delete",
@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(kb.run.len(), 2);
         assert_eq!(KeyBindings::label(&kb.menu_file), "Alt+F");
         assert_eq!(KeyBindings::label(&kb.menu_activate), "Alt+K");
-        assert_eq!(KeyBindings::label(&kb.menu_help), "Alt+H");
+        assert_eq!(KeyBindings::label(&kb.menu_help), "Alt+U");
         assert_eq!(KeyBindings::label(&kb.clear_log), "Ctrl+L");
         assert_eq!(KeyBindings::label(&kb.refresh), "Ctrl+R");
         assert_eq!(KeyBindings::label(&kb.clear_all), "Ctrl+Shift+Delete");

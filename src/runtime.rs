@@ -32,6 +32,33 @@ fn is_ascii_path(path: &Path) -> bool {
     path.to_string_lossy().is_ascii()
 }
 
+fn runtime_base_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(pd) = std::env::var("ProgramData") {
+            let p = PathBuf::from(pd).join("MCGSRecovery");
+            if is_ascii_path(&p) {
+                return p;
+            }
+        }
+        return PathBuf::from("C:\\ProgramData\\MCGSRecovery");
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::temp_dir().join("mcgs-recovery")
+    }
+}
+
+fn cleanup_old_runtimes(parent: &Path, keep_name: &str) {
+    let Ok(rd) = std::fs::read_dir(parent) else { return };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("mcgs-recovery-runtime-") && name != keep_name {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn candidates(hash12: &str) -> Vec<PathBuf> {
     let name = format!(
         "mcgs-recovery-runtime-{}-{}",
@@ -41,6 +68,7 @@ fn candidates(hash12: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     #[cfg(target_os = "windows")]
     {
+        out.push(runtime_base_dir().join(&name));
         if let Ok(drive) = std::env::var("SystemDrive") {
             out.push(PathBuf::from(format!("{drive}\\")).join(&name));
         }
@@ -196,6 +224,9 @@ pub fn ensure() -> std::io::Result<Option<Runtime>> {
             .unwrap_or(false)
         {
             if let Some(rt) = runtime_in(&dir) {
+                if let (Some(parent), Some(keep)) = (dir.parent(), dir.file_name().and_then(|s| s.to_str())) {
+                    cleanup_old_runtimes(parent, keep);
+                }
                 return Ok(Some(rt));
             }
         }
@@ -206,6 +237,9 @@ pub fn ensure() -> std::io::Result<Option<Runtime>> {
             let _ = std::fs::remove_file(&probe);
             extract_zip(RUNTIME_ZIP, &dir)?;
             std::fs::write(&marker, &hash)?;
+            if let (Some(parent), Some(keep)) = (dir.parent(), dir.file_name().and_then(|s| s.to_str())) {
+                cleanup_old_runtimes(parent, keep);
+            }
             runtime_in(&dir).ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::NotFound,

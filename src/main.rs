@@ -64,6 +64,13 @@ fn core_extract_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     #[cfg(target_os = "windows")]
     {
+        if let Ok(pd) = std::env::var("ProgramData") {
+            let p = PathBuf::from(pd).join("MCGSRecovery").join(&unique);
+            if is_ascii_path(&p) {
+                out.push(p);
+            }
+        }
+        out.push(PathBuf::from("C:\\ProgramData\\MCGSRecovery").join(&unique));
         if let Ok(drive) = std::env::var("SystemDrive") {
             out.push(PathBuf::from(format!("{drive}\\")).join(&unique));
         }
@@ -493,58 +500,58 @@ impl Theme {
     fn light() -> Self {
         Self {
             dark: false,
-            bg: Color32::from_rgb(0xf3, 0xf4, 0xf6),
+            bg: Color32::from_rgb(0xf3, 0xf3, 0xf3),
             bar: Color32::from_rgb(0xff, 0xff, 0xff),
             panel: Color32::from_rgb(0xff, 0xff, 0xff),
-            panel_alt: Color32::from_rgb(0xf8, 0xfa, 0xfc),
-            border: Color32::from_rgb(0xd1, 0xd5, 0xdb),
-            border_strong: Color32::from_rgb(0x9c, 0xa3, 0xaf),
-            text: Color32::from_rgb(0x11, 0x18, 0x27),
-            muted: Color32::from_rgb(0x6b, 0x72, 0x80),
-            accent: Color32::from_rgb(0x00, 0x67, 0xc0),
-            accent_hover: Color32::from_rgb(0x00, 0x5a, 0x9e),
+            panel_alt: Color32::from_rgb(0xf9, 0xf9, 0xf9),
+            border: Color32::from_rgb(0xd1, 0xd1, 0xd1),
+            border_strong: Color32::from_rgb(0xad, 0xad, 0xad),
+            text: Color32::from_rgb(0x1b, 0x1b, 0x1b),
+            muted: Color32::from_rgb(0x61, 0x61, 0x61),
+            accent: Color32::from_rgb(0x00, 0x78, 0xd4),
+            accent_hover: Color32::from_rgb(0x10, 0x6e, 0xbe),
             accent_text: Color32::WHITE,
-            accent_disabled: Color32::from_rgb(0x93, 0xc5, 0xfd),
-            success: Color32::from_rgb(0x15, 0x80, 0x3d),
-            success_bg: Color32::from_rgb(0xdc, 0xfc, 0xe7),
-            warning: Color32::from_rgb(0xb4, 0x53, 0x09),
-            warning_bg: Color32::from_rgb(0xfe, 0xf3, 0xc7),
-            danger: Color32::from_rgb(0xb9, 0x1c, 0x1c),
-            danger_bg: Color32::from_rgb(0xfe, 0xe2, 0xe2),
-            info: Color32::from_rgb(0x03, 0x69, 0xa1),
-            log_bg: Color32::from_rgb(0xf9, 0xfa, 0xfb),
-            progress_track: Color32::from_rgb(0xe5, 0xe7, 0xeb),
-            hover_bg: Color32::from_rgb(0xe5, 0xe7, 0xeb),
-            active_bg: Color32::from_rgb(0xd1, 0xd5, 0xdb),
+            accent_disabled: Color32::from_rgb(0x9c, 0xc7, 0xe8),
+            success: Color32::from_rgb(0x10, 0x7c, 0x10),
+            success_bg: Color32::from_rgb(0xdf, 0xf6, 0xdd),
+            warning: Color32::from_rgb(0x9d, 0x5d, 0x00),
+            warning_bg: Color32::from_rgb(0xff, 0xf4, 0xce),
+            danger: Color32::from_rgb(0xc4, 0x2b, 0x1c),
+            danger_bg: Color32::from_rgb(0xfd, 0xe7, 0xe9),
+            info: Color32::from_rgb(0x00, 0x5a, 0x9e),
+            log_bg: Color32::from_rgb(0xfa, 0xfa, 0xfa),
+            progress_track: Color32::from_rgb(0xe1, 0xe1, 0xe1),
+            hover_bg: Color32::from_rgb(0xe5, 0xf1, 0xfb),
+            active_bg: Color32::from_rgb(0xcc, 0xe4, 0xf7),
         }
     }
 
     fn dark() -> Self {
         Self {
             dark: true,
-            bg: Color32::from_rgb(0x1b, 0x1e, 0x24),
-            bar: Color32::from_rgb(0x14, 0x17, 0x1c),
-            panel: Color32::from_rgb(0x24, 0x28, 0x30),
-            panel_alt: Color32::from_rgb(0x2c, 0x31, 0x3c),
-            border: Color32::from_rgb(0x36, 0x3c, 0x47),
-            border_strong: Color32::from_rgb(0x4b, 0x53, 0x63),
-            text: Color32::from_rgb(0xec, 0xef, 0xf4),
-            muted: Color32::from_rgb(0x94, 0xa3, 0xb8),
-            accent: Color32::from_rgb(0xf5, 0xa6, 0x23),
-            accent_hover: Color32::from_rgb(0xff, 0xb7, 0x3d),
-            accent_text: Color32::from_rgb(0x14, 0x17, 0x1c),
-            accent_disabled: Color32::from_rgb(0x7c, 0x58, 0x1a),
-            success: Color32::from_rgb(0x4a, 0xde, 0x80),
-            success_bg: Color32::from_rgb(0x14, 0x33, 0x22),
-            warning: Color32::from_rgb(0xfb, 0xbf, 0x24),
-            warning_bg: Color32::from_rgb(0x3a, 0x2b, 0x10),
-            danger: Color32::from_rgb(0xf8, 0x71, 0x71),
-            danger_bg: Color32::from_rgb(0x3b, 0x18, 0x1a),
-            info: Color32::from_rgb(0x60, 0xa5, 0xfa),
-            log_bg: Color32::from_rgb(0x12, 0x15, 0x1a),
-            progress_track: Color32::from_rgb(0x2d, 0x33, 0x3f),
-            hover_bg: Color32::from_rgb(0x31, 0x37, 0x44),
-            active_bg: Color32::from_rgb(0x3c, 0x43, 0x52),
+            bg: Color32::from_rgb(0x1e, 0x1e, 0x1e),
+            bar: Color32::from_rgb(0x25, 0x25, 0x26),
+            panel: Color32::from_rgb(0x25, 0x25, 0x26),
+            panel_alt: Color32::from_rgb(0x2d, 0x2d, 0x30),
+            border: Color32::from_rgb(0x3e, 0x3e, 0x42),
+            border_strong: Color32::from_rgb(0x55, 0x55, 0x58),
+            text: Color32::from_rgb(0xe8, 0xe8, 0xe8),
+            muted: Color32::from_rgb(0x9d, 0x9d, 0x9d),
+            accent: Color32::from_rgb(0x00, 0x78, 0xd4),
+            accent_hover: Color32::from_rgb(0x1c, 0x8c, 0xe0),
+            accent_text: Color32::WHITE,
+            accent_disabled: Color32::from_rgb(0x2c, 0x52, 0x70),
+            success: Color32::from_rgb(0x4e, 0xc9, 0x69),
+            success_bg: Color32::from_rgb(0x1b, 0x33, 0x20),
+            warning: Color32::from_rgb(0xdc, 0xa8, 0x32),
+            warning_bg: Color32::from_rgb(0x38, 0x2c, 0x12),
+            danger: Color32::from_rgb(0xf1, 0x6c, 0x68),
+            danger_bg: Color32::from_rgb(0x3b, 0x1c, 0x1d),
+            info: Color32::from_rgb(0x4f, 0xa8, 0xf2),
+            log_bg: Color32::from_rgb(0x1a, 0x1a, 0x1a),
+            progress_track: Color32::from_rgb(0x3a, 0x3a, 0x3d),
+            hover_bg: Color32::from_rgb(0x33, 0x37, 0x3d),
+            active_bg: Color32::from_rgb(0x09, 0x47, 0x71),
         }
     }
 
@@ -563,13 +570,15 @@ impl Theme {
         visuals.widgets.inactive.bg_fill = self.panel;
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, self.border);
         visuals.widgets.hovered.bg_fill = self.hover_bg;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, self.border_strong);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, self.accent);
         visuals.widgets.active.bg_fill = self.active_bg;
         visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, self.accent);
         visuals.selection.bg_fill = self.accent;
         visuals.selection.stroke = Stroke::new(1.0_f32, self.accent_text);
-        visuals.window_rounding = Rounding::same(6.0);
-        visuals.menu_rounding = Rounding::same(4.0);
+        visuals.window_rounding = Rounding::same(3.0);
+        visuals.menu_rounding = Rounding::same(2.0);
+        visuals.window_shadow = egui::epaint::Shadow::NONE;
+        visuals.popup_shadow = egui::epaint::Shadow::NONE;
         for w in [
             &mut visuals.widgets.noninteractive,
             &mut visuals.widgets.inactive,
@@ -577,7 +586,7 @@ impl Theme {
             &mut visuals.widgets.active,
             &mut visuals.widgets.open,
         ] {
-            w.rounding = Rounding::same(4.0);
+            w.rounding = Rounding::same(2.0);
         }
         ctx.set_visuals(visuals);
     }
@@ -629,15 +638,13 @@ fn classify(line: &str) -> String {
 enum Menu {
     None,
     File,
-    Activate,
-    Help,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Modal {
     None,
     Locale,
-    About,
+    Activate,
     Update,
     Alert,
 }
@@ -799,6 +806,7 @@ struct App {
     alert_title: String,
     alert_message: String,
     alert_is_error: bool,
+    usb_drives: Vec<license::UsbDriveInfo>,
 }
 
 impl Default for App {
@@ -855,6 +863,7 @@ impl Default for App {
             alert_title: String::new(),
             alert_message: String::new(),
             alert_is_error: false,
+            usb_drives: Vec::new(),
         }
     }
 }
@@ -1153,27 +1162,10 @@ impl App {
         std::thread::spawn(move || update::check_and_update(utx));
     }
 
-    fn open_guide(&mut self) {
-        let names = [
-            "Huong-dan-MCGS-Recovery-Tool.pdf",
-            "Huong-dan-MCGS-Recovery-Tool.docx",
-            "huong-dan.pdf",
-        ];
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                for name in names {
-                    let p = dir.join(name);
-                    if p.exists() {
-                        open_folder(&p);
-                        self.push_log(format!("[OK] Mở hướng dẫn: {}", p.display()));
-                        return;
-                    }
-                }
-            }
-        }
-        let msg = "Chưa có file hướng dẫn kèm theo (đặt Huong-dan-MCGS-Recovery-Tool.pdf cạnh file tool).";
-        self.push_log(format!("[!!] {msg}"));
-        self.show_alert("Cảnh báo", msg, false);
+    fn open_activate_modal(&mut self) {
+        self.menu = Menu::None;
+        self.usb_drives = license::list_usb_drives();
+        self.modal = Modal::Activate;
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -1273,9 +1265,12 @@ impl App {
         if kb.pressed(ctx, &kb.menu_file) || bare_key(egui::Key::F) {
             self.menu = if self.menu == Menu::File { Menu::None } else { Menu::File };
         } else if kb.pressed(ctx, &kb.menu_activate) || bare_key(egui::Key::K) {
-            self.menu = if self.menu == Menu::Activate { Menu::None } else { Menu::Activate };
-        } else if kb.pressed(ctx, &kb.menu_help) || bare_key(egui::Key::H) {
-            self.menu = if self.menu == Menu::Help { Menu::None } else { Menu::Help };
+            self.open_activate_modal();
+        } else if kb.pressed(ctx, &kb.menu_help) || bare_key(egui::Key::U) {
+            self.menu = Menu::None;
+            if !self.running {
+                self.spawn_update();
+            }
         } else if !typing && kb.pressed(ctx, &kb.choose_file) {
             self.menu = Menu::None;
             self.choose_files();
@@ -1412,8 +1407,8 @@ impl eframe::App for App {
                             egui::Frame::none()
                                 .fill(th.panel_alt)
                                 .stroke(Stroke::new(1.0_f32, th.border))
-                                .rounding(Rounding::same(4.0))
-                                .inner_margin(Margin::symmetric(8.0, 6.0))
+                                .rounding(Rounding::same(2.0))
+                                .inner_margin(Margin::symmetric(8.0, 5.0))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.add(egui::Label::new(txt(out_label, 11.5, out_color)).truncate())
@@ -1484,28 +1479,37 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for (menu, label) in [
-                        (Menu::File, "Tệp(F)"),
-                        (Menu::Activate, "Kích hoạt(K)"),
-                        (Menu::Help, "Trợ giúp(H)"),
-                    ] {
-                        let selected = self.menu == menu;
-                        let btn = egui::Button::new(txt(label, 13.0, th.text))
-                            .fill(if selected { th.hover_bg } else { Color32::TRANSPARENT })
-                            .stroke(if selected {
-                                Stroke::new(1.0_f32, th.border)
-                            } else {
-                                Stroke::NONE
-                            })
-                            .rounding(Rounding::same(4.0));
-                        if ui.add(btn).clicked() {
-                            self.menu = if selected { Menu::None } else { menu };
-                        }
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let file_selected = self.menu == Menu::File;
+                    let file_btn = egui::Button::new(txt("Tệp(F)", 12.5, th.text))
+                        .fill(if file_selected { th.hover_bg } else { Color32::TRANSPARENT })
+                        .stroke(if file_selected { Stroke::new(1.0_f32, th.accent) } else { Stroke::NONE })
+                        .rounding(Rounding::same(2.0));
+                    if ui.add(file_btn).clicked() {
+                        self.menu = if file_selected { Menu::None } else { Menu::File };
+                    }
+
+                    let act_selected = self.modal == Modal::Activate;
+                    let act_btn = egui::Button::new(txt("Kích hoạt(K)", 12.5, th.text))
+                        .fill(if act_selected { th.hover_bg } else { Color32::TRANSPARENT })
+                        .stroke(if act_selected { Stroke::new(1.0_f32, th.accent) } else { Stroke::NONE })
+                        .rounding(Rounding::same(2.0));
+                    if ui.add(act_btn).clicked() {
+                        self.open_activate_modal();
+                    }
+
+                    let upd_selected = self.modal == Modal::Update;
+                    let upd_btn = egui::Button::new(txt("Cập nhật(U)", 12.5, if self.running { th.muted } else { th.text }))
+                        .fill(if upd_selected { th.hover_bg } else { Color32::TRANSPARENT })
+                        .stroke(if upd_selected { Stroke::new(1.0_f32, th.accent) } else { Stroke::NONE })
+                        .rounding(Rounding::same(2.0));
+                    if ui.add_enabled(!self.running, upd_btn).clicked() {
+                        self.menu = Menu::None;
+                        self.spawn_update();
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing.x = 6.0;
 
                         // Nút chuyển chế độ Sáng / Tối chuẩn WinForms (tự lưu config)
                         if theme_toggle_button(ui, th).clicked() {
@@ -1513,7 +1517,7 @@ impl App {
                             license::set_setting("dark_mode", serde_json::Value::Bool(self.dark_mode));
                         }
 
-                        // Badge trạng thái bản quyền
+                        // Badge trạng thái bản quyền (góc vuông WinForms)
                         let (dot, bg, label) = if self.license.full {
                             let lbl = if self.license.active_via_usb.is_some() {
                                 "Đã kích hoạt (USB)"
@@ -1526,14 +1530,14 @@ impl App {
                         };
                         egui::Frame::none()
                             .fill(bg)
-                            .stroke(Stroke::new(1.0_f32, dot.gamma_multiply(0.45)))
-                            .rounding(Rounding::same(10.0))
-                            .inner_margin(Margin::symmetric(8.0, 2.0))
+                            .stroke(Stroke::new(1.0_f32, dot.gamma_multiply(0.55)))
+                            .rounding(Rounding::same(2.0))
+                            .inner_margin(Margin::symmetric(7.0, 2.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
-                                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                                    ui.painter().circle_filled(rect.center(), 3.5, dot);
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(rect.center(), 3.0, dot);
                                     ui.label(txt_b(label, 11.5, dot));
                                 });
                             });
@@ -1636,239 +1640,114 @@ impl App {
             self.menu_rect = None;
             return;
         }
-        let x = match self.menu {
-            Menu::File => 8.0,
-            Menu::Activate => 68.0,
-            Menu::Help => 160.0,
-            Menu::None => 0.0,
-        };
         let kb = self.keys.clone();
         let mut close = false;
         let area = egui::Area::new(egui::Id::new("menu_dropdown"))
-            .fixed_pos(Pos2::new(x, 34.0))
+            .fixed_pos(Pos2::new(8.0, 32.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(th.panel)
                     .stroke(Stroke::new(1.0_f32, th.border_strong))
-                    .rounding(Rounding::same(6.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 4.0),
-                        blur: 10.0,
-                        spread: 0.0,
-                        color: Color32::from_black_alpha(if th.dark { 120 } else { 45 }),
-                    })
-                    .inner_margin(Margin::same(6.0))
+                    .rounding(Rounding::same(2.0))
+                    .inner_margin(Margin::same(4.0))
                     .show(ui, |ui| {
-                        ui.set_min_width(272.0);
-                        match self.menu {
-                            Menu::File => {
-                                if self.menu_item(
-                                    ui,
-                                    th,
-                                    "Chọn thư mục…",
-                                    &keybindings::KeyBindings::label(&kb.choose_folder),
-                                    !self.running,
-                                ) {
-                                    close = true;
-                                    self.choose_folders();
-                                }
-                                if self.menu_item(
-                                    ui,
-                                    th,
-                                    "Chọn file .MCP lẻ…",
-                                    &keybindings::KeyBindings::label(&kb.choose_file),
-                                    !self.running,
-                                ) {
-                                    close = true;
-                                    self.choose_files();
-                                }
-                                if self.menu_item(
-                                    ui,
-                                    th,
-                                    "Chạy mục đã tích chọn",
-                                    &keybindings::KeyBindings::label(&kb.run),
-                                    !self.running,
-                                ) {
-                                    close = true;
-                                    self.spawn_run();
-                                }
-                                ui.separator();
-                                if self.menu_item(ui, th, "Đổi thư mục xuất…", "", true) {
-                                    close = true;
-                                    self.choose_output();
-                                }
-                                if self.menu_item(
-                                    ui,
-                                    th,
-                                    "Mở thư mục kết quả",
-                                    &keybindings::KeyBindings::label(&kb.open_output),
-                                    true,
-                                ) {
-                                    close = true;
-                                    self.open_output();
-                                }
-                                ui.separator();
-                                if self.menu_item(
-                                    ui,
-                                    th,
-                                    "Làm mới hàng đợi",
-                                    &keybindings::KeyBindings::label(&kb.refresh),
-                                    !self.running,
-                                ) {
-                                    close = true;
-                                    self.refresh_queue();
-                                }
-                                if self.menu_item(
-                                    ui,
-                                    th,
-                                    "Sao chép log",
-                                    &keybindings::KeyBindings::label(&kb.copy_log),
-                                    true,
-                                ) {
-                                    close = true;
-                                    self.copy_log(ctx);
-                                }
-                                if self.menu_item(
-                                    ui,
-                                    th,
-                                    "Xóa tất cả",
-                                    &keybindings::KeyBindings::label(&kb.clear_all),
-                                    !self.running,
-                                ) {
-                                    close = true;
-                                    self.clear_all();
-                                }
-                                if self.menu_item(
-                                    ui,
-                                    th,
-                                    "Xóa kết quả",
-                                    &keybindings::KeyBindings::label(&kb.clear_log),
-                                    true,
-                                ) {
-                                    close = true;
-                                    self.log.clear();
-                                    self.log_selected_all = false;
-                                    if !self.running {
-                                        self.progress_anim = 0.0;
-                                    }
-                                }
-                                ui.separator();
-                                if self.menu_item(ui, th, "Thoát", "", true) {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ui.set_min_width(268.0);
+                        if self.menu == Menu::File {
+                            if self.menu_item(
+                                ui,
+                                th,
+                                "Chọn thư mục…",
+                                &keybindings::KeyBindings::label(&kb.choose_folder),
+                                !self.running,
+                            ) {
+                                close = true;
+                                self.choose_folders();
+                            }
+                            if self.menu_item(
+                                ui,
+                                th,
+                                "Chọn file .MCP lẻ…",
+                                &keybindings::KeyBindings::label(&kb.choose_file),
+                                !self.running,
+                            ) {
+                                close = true;
+                                self.choose_files();
+                            }
+                            if self.menu_item(
+                                ui,
+                                th,
+                                "Chạy mục đã tích chọn",
+                                &keybindings::KeyBindings::label(&kb.run),
+                                !self.running,
+                            ) {
+                                close = true;
+                                self.spawn_run();
+                            }
+                            ui.separator();
+                            if self.menu_item(ui, th, "Đổi thư mục xuất…", "", true) {
+                                close = true;
+                                self.choose_output();
+                            }
+                            if self.menu_item(
+                                ui,
+                                th,
+                                "Mở thư mục kết quả",
+                                &keybindings::KeyBindings::label(&kb.open_output),
+                                true,
+                            ) {
+                                close = true;
+                                self.open_output();
+                            }
+                            ui.separator();
+                            if self.menu_item(
+                                ui,
+                                th,
+                                "Làm mới hàng đợi",
+                                &keybindings::KeyBindings::label(&kb.refresh),
+                                !self.running,
+                            ) {
+                                close = true;
+                                self.refresh_queue();
+                            }
+                            if self.menu_item(
+                                ui,
+                                th,
+                                "Sao chép log",
+                                &keybindings::KeyBindings::label(&kb.copy_log),
+                                true,
+                            ) {
+                                close = true;
+                                self.copy_log(ctx);
+                            }
+                            if self.menu_item(
+                                ui,
+                                th,
+                                "Xóa tất cả",
+                                &keybindings::KeyBindings::label(&kb.clear_all),
+                                !self.running,
+                            ) {
+                                close = true;
+                                self.clear_all();
+                            }
+                            if self.menu_item(
+                                ui,
+                                th,
+                                "Xóa kết quả",
+                                &keybindings::KeyBindings::label(&kb.clear_log),
+                                true,
+                            ) {
+                                close = true;
+                                self.log.clear();
+                                self.log_selected_all = false;
+                                if !self.running {
+                                    self.progress_anim = 0.0;
                                 }
                             }
-                            Menu::Activate => {
-                                ui.set_min_width(304.0);
-                                if self.license.full {
-                                    if let Some(usb_info) = &self.license.active_via_usb {
-                                        ui.label(txt_b(format!("✓ Đã kích hoạt (USB: {usb_info})"), 12.5, th.success));
-                                    } else {
-                                        ui.label(txt_b("✓ Đã kích hoạt bản đầy đủ", 12.5, th.success));
-                                    }
-                                    ui.add_space(4.0);
-                                    if let Some(days) = self.license.days_remaining() {
-                                        ui.label(txt(format!("Thời hạn: còn {days} ngày"), 11.5, th.muted));
-                                    } else {
-                                        ui.label(txt("Thời hạn: Vĩnh viễn", 11.5, th.muted));
-                                    }
-                                } else {
-                                    ui.label(txt("Nhập mã bản quyền hoặc chọn file .key:", 11.5, th.muted));
-                                    ui.add_space(4.0);
-                                    ui.add(
-                                        egui::TextEdit::multiline(&mut self.key_input)
-                                            .hint_text("MCGS-XXXX-XXXX-XXXX")
-                                            .desired_rows(2)
-                                            .desired_width(292.0),
-                                    );
-                                    ui.add_space(6.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let half_w = 143.0;
-                                        if modal_button(ui, th, half_w, "Kích hoạt", true, true).clicked() {
-                                            match license::activate(&self.key_input) {
-                                                Ok(st) => {
-                                                    let via_usb = st.active_via_usb.clone();
-                                                    self.license = st;
-                                                    self.key_input.clear();
-                                                    close = true;
-                                                    if let Some(u) = via_usb {
-                                                        self.push_log(format!("[OK] Kích hoạt USB Key thành công ({u})."));
-                                                    } else {
-                                                        self.push_log("[OK] Kích hoạt thành công.".into());
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    self.push_log(format!("[XX] Kích hoạt thất bại: {e}"));
-                                                    close = true;
-                                                    self.show_alert("Kích hoạt thất bại", e, true);
-                                                }
-                                            }
-                                        }
-                                        if modal_button(ui, th, half_w, "Chọn file .key…", false, true).clicked() {
-                                            if let Some(p) = rfd::FileDialog::new()
-                                                .add_filter("MCGS License Key (*.key)", &["key", "txt"])
-                                                .pick_file()
-                                            {
-                                                match license::activate_from_file(&p) {
-                                                    Ok(st) => {
-                                                        let via_usb = st.active_via_usb.clone();
-                                                        self.license = st;
-                                                        self.key_input.clear();
-                                                        close = true;
-                                                        if let Some(u) = via_usb {
-                                                            self.push_log(format!("[OK] Đã kích hoạt USB Key từ file ({u})."));
-                                                        } else {
-                                                            self.push_log("[OK] Đã kích hoạt bản đầy đủ từ file .key.".into());
-                                                        }
-                                                    }
-                                                    Err(e) => {
-                                                        self.push_log(format!("[XX] Kích hoạt từ file thất bại: {e}"));
-                                                        close = true;
-                                                        self.show_alert("Kích hoạt thất bại", e, true);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    });
-                                    ui.add_space(6.0);
-                                    ui.separator();
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(txt("Mã máy:", 11.5, th.muted));
-                                        ui.label(txt_b(self.license.machine_id.clone(), 11.5, th.accent));
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(txt("Sao chép", 11.0, th.text))
-                                                        .fill(th.panel_alt)
-                                                        .stroke(Stroke::new(1.0_f32, th.border))
-                                                        .rounding(Rounding::same(4.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                ctx.copy_text(self.license.machine_id.clone());
-                                                self.push_log("[OK] Đã sao chép mã máy.".into());
-                                            }
-                                        });
-                                    });
-                                }
+                            ui.separator();
+                            if self.menu_item(ui, th, "Thoát", "", true) {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
-                            Menu::Help => {
-                                if self.menu_item(ui, th, "Kiểm tra cập nhật", "", !self.running) {
-                                    close = true;
-                                    self.spawn_update();
-                                }
-                                if self.menu_item(ui, th, "Hướng dẫn sử dụng", "", true) {
-                                    close = true;
-                                    self.open_guide();
-                                }
-                                if self.menu_item(ui, th, "Về tool này", "", true) {
-                                    close = true;
-                                    self.modal = Modal::About;
-                                }
-                            }
-                            Menu::None => {}
                         }
                     });
             });
@@ -1898,7 +1777,7 @@ impl App {
         egui::Frame::none()
             .fill(th.panel)
             .stroke(Stroke::new(1.0_f32, th.border))
-            .rounding(Rounding::same(6.0))
+            .rounding(Rounding::same(2.0))
             .inner_margin(Margin::same(10.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1932,8 +1811,8 @@ impl App {
                     egui::Frame::none()
                         .fill(th.panel_alt)
                         .stroke(Stroke::new(1.0_f32, th.border))
-                        .rounding(Rounding::same(4.0))
-                        .inner_margin(Margin::symmetric(12.0, 12.0))
+                        .rounding(Rounding::same(2.0))
+                        .inner_margin(Margin::symmetric(10.0, 10.0))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.label(txt("Trống", 12.5, th.muted));
@@ -1962,8 +1841,8 @@ impl App {
                             let row_resp = egui::Frame::none()
                                 .fill(th.panel_alt)
                                 .stroke(Stroke::new(1.0_f32, th.border))
-                                .rounding(Rounding::same(4.0))
-                                .inner_margin(Margin { left: 10.0, right: 8.0, top: 6.0, bottom: 6.0 })
+                                .rounding(Rounding::same(2.0))
+                                .inner_margin(Margin { left: 10.0, right: 8.0, top: 5.0, bottom: 5.0 })
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
@@ -1984,7 +1863,7 @@ impl App {
                                                 let del_btn = egui::Button::new(txt("✕", 11.5, if !self.running { th.danger } else { th.muted }))
                                                     .fill(Color32::TRANSPARENT)
                                                     .stroke(Stroke::new(1.0_f32, th.border))
-                                                    .rounding(Rounding::same(4.0))
+                                                    .rounding(Rounding::same(2.0))
                                                     .min_size(Vec2::new(22.0, 22.0));
                                                 if ui
                                                     .add_enabled(!self.running, del_btn)
@@ -2084,7 +1963,7 @@ impl App {
         let frame_resp = egui::Frame::none()
             .fill(th.panel)
             .stroke(Stroke::new(1.0_f32, if self.log_focused { th.accent } else { th.border }))
-            .rounding(Rounding::same(6.0))
+            .rounding(Rounding::same(2.0))
             .inner_margin(Margin::same(10.0))
             .show(ui, |ui| {
                 ui.set_min_height((height - 20.0).max(120.0));
@@ -2125,7 +2004,7 @@ impl App {
                 egui::Frame::none()
                     .fill(th.panel_alt)
                     .stroke(Stroke::new(1.0_f32, th.border))
-                    .rounding(Rounding::same(5.0))
+                    .rounding(Rounding::same(2.0))
                     .inner_margin(Margin::symmetric(10.0, 8.0))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -2137,13 +2016,13 @@ impl App {
                         });
                         ui.add_space(6.0);
                         let bar_w = ui.available_width();
-                        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 10.0), egui::Sense::hover());
+                        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 8.0), egui::Sense::hover());
                         let p = ui.painter();
-                        p.rect_filled(bar_rect, Rounding::same(5.0), th.progress_track);
+                        p.rect_filled(bar_rect, Rounding::same(2.0), th.progress_track);
                         if self.progress_anim > 0.0 {
-                            let fill_w = (bar_rect.width() * self.progress_anim.clamp(0.0, 1.0)).max(6.0);
+                            let fill_w = (bar_rect.width() * self.progress_anim.clamp(0.0, 1.0)).max(4.0);
                             let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
-                            p.rect_filled(fill_rect, Rounding::same(5.0), bar_color);
+                            p.rect_filled(fill_rect, Rounding::same(2.0), bar_color);
                         }
                     });
 
@@ -2153,7 +2032,7 @@ impl App {
                 egui::Frame::none()
                     .fill(th.log_bg)
                     .stroke(Stroke::new(1.0_f32, th.border))
-                    .rounding(Rounding::same(5.0))
+                    .rounding(Rounding::same(2.0))
                     .inner_margin(Margin::same(10.0))
                     .show(ui, |ui| {
                         ui.set_min_height(ui.available_height().max(70.0));
@@ -2173,7 +2052,7 @@ impl App {
                                         let card = egui::Frame::none()
                                             .fill(th.panel)
                                             .stroke(Stroke::new(1.0_f32, th.border))
-                                            .rounding(Rounding::same(5.0))
+                                            .rounding(Rounding::same(2.0))
                                             .inner_margin(Margin { left: 14.0, right: 12.0, top: 10.0, bottom: 10.0 })
                                             .show(ui, |ui| {
                                                 ui.set_min_width(ui.available_width());
@@ -2230,7 +2109,7 @@ impl App {
                                                     let dir_btn = egui::Button::new(txt_b("Mở thư mục kết quả", 12.0, th.accent))
                                                         .fill(th.panel_alt)
                                                         .stroke(Stroke::new(1.0_f32, th.accent))
-                                                        .rounding(Rounding::same(4.0))
+                                                        .rounding(Rounding::same(2.0))
                                                         .min_size(Vec2::new(0.0, 28.0));
                                                     if ui.add(dir_btn).clicked() {
                                                         open_dir = Some(r.out_dir.clone());
@@ -2239,7 +2118,7 @@ impl App {
                                                         let mcp_btn = egui::Button::new(txt_b("Mở file .MCP", 12.0, th.accent_text))
                                                             .fill(th.accent)
                                                             .stroke(Stroke::NONE)
-                                                            .rounding(Rounding::same(4.0))
+                                                            .rounding(Rounding::same(2.0))
                                                             .min_size(Vec2::new(0.0, 28.0));
                                                         if ui.add(mcp_btn).clicked() {
                                                             open_mcp = Some(f.clone());
@@ -2314,7 +2193,7 @@ impl App {
             });
         let title = match self.modal {
             Modal::Locale => "Chưa đúng locale".to_string(),
-            Modal::About => "Về tool này".to_string(),
+            Modal::Activate => "Kích hoạt bản quyền".to_string(),
             Modal::Update => "Kiểm tra cập nhật".to_string(),
             Modal::Alert => self.alert_title.clone(),
             Modal::None => String::new(),
@@ -2330,18 +2209,14 @@ impl App {
                 egui::Frame::none()
                     .fill(th.panel)
                     .stroke(Stroke::new(1.0_f32, th.border_strong))
-                    .rounding(Rounding::same(8.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 8.0),
-                        blur: 18.0,
-                        spread: 0.0,
-                        color: Color32::from_black_alpha(if th.dark { 140 } else { 60 }),
-                    })
-                    .inner_margin(Margin::same(18.0)),
+                    .rounding(Rounding::same(3.0))
+                    .inner_margin(Margin::same(16.0)),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(340.0);
-                ui.set_max_width(400.0);
+                let min_w = if self.modal == Modal::Activate { 390.0 } else { 340.0 };
+                let max_w = if self.modal == Modal::Activate { 430.0 } else { 400.0 };
+                ui.set_min_width(min_w);
+                ui.set_max_width(max_w);
                 ui.vertical_centered(|ui| {
                 match self.modal {
                     Modal::Locale => {
@@ -2369,7 +2244,6 @@ impl App {
                                         "[!!] Đang đổi locale sang zh-CN (cần bấm Yes ở hộp quyền quản trị). Máy sẽ khởi động lại sau 30 giây, hủy bằng lệnh shutdown /a.".into(),
                                     ),
                                     Err(e) => {
-                                        self.push_log(format!("[XX] Không đổi được locale: {e}"));
                                         self.show_alert("Lỗi", format!("Không đổi được locale: {e}"), true);
                                     }
                                 }
@@ -2380,18 +2254,156 @@ impl App {
                             }
                         });
                     }
-                    Modal::About => {
-                        ui.add_space(4.0);
-                        ui.label(txt_b("MCGS Recovery Tool", 15.5, th.text));
-                        ui.add_space(4.0);
-                        ui.label(txt(
-                            format!("Phiên bản {}", env!("CARGO_PKG_VERSION")),
-                            13.0,
-                            th.muted,
-                        ));
-                        ui.add_space(16.0);
-                        if modal_button(ui, th, ui.available_width(), "Đóng", true, true).clicked() {
-                            self.modal = Modal::None;
+                    Modal::Activate => {
+                        let dialog_w = ui.available_width();
+                        if self.license.full {
+                            ui.add_space(4.0);
+                            if let Some(usb_info) = &self.license.active_via_usb {
+                                ui.label(txt_b(format!("✓ Đã kích hoạt (USB: {usb_info})"), 13.0, th.success));
+                            } else {
+                                ui.label(txt_b("✓ Đã kích hoạt bản đầy đủ", 13.0, th.success));
+                            }
+                            ui.add_space(4.0);
+                            if let Some(days) = self.license.days_remaining() {
+                                ui.label(txt(format!("Thời hạn: còn {days} ngày"), 12.0, th.muted));
+                            } else {
+                                ui.label(txt("Thời hạn: Vĩnh viễn", 12.0, th.muted));
+                            }
+                            if let Some(sk) = self.license.short_key.clone() {
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(txt_b("Ghi khóa vào USB (dùng offline máy khác)", 12.0, th.text));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if mini_header_button(ui, th, "Quét USB", true).clicked() {
+                                            self.usb_drives = license::list_usb_drives();
+                                        }
+                                    });
+                                });
+                                ui.add_space(6.0);
+                                let drives = self.usb_drives.clone();
+                                if drives.is_empty() {
+                                    ui.label(txt("Chưa phát hiện ổ USB nào đang cắm.", 11.5, th.muted));
+                                } else {
+                                    for u in drives {
+                                        egui::Frame::none()
+                                            .fill(th.panel_alt)
+                                            .stroke(Stroke::new(1.0_f32, th.border))
+                                            .rounding(Rounding::same(2.0))
+                                            .inner_margin(Margin::symmetric(8.0, 6.0))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    ui.label(txt_b(format!("{} {}", u.drive, shorten_path(&u.model, 22)), 12.0, th.text));
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        if let Some(uid) = u.usb_id.clone() {
+                                                            let btn = egui::Button::new(txt_b("Ghi khóa", 11.5, th.accent_text))
+                                                                .fill(th.accent)
+                                                                .stroke(Stroke::NONE)
+                                                                .rounding(Rounding::same(2.0))
+                                                                .min_size(Vec2::new(76.0, 24.0));
+                                                            if ui.add(btn).clicked() {
+                                                                match license::bind_usb_online(&sk, &u.drive, &uid) {
+                                                                    Ok(path) => {
+                                                                        self.show_alert(
+                                                                            "Ghi khóa USB thành công",
+                                                                            format!(
+                                                                                "Đã ghi file khóa vào {}.\nCắm USB này sang máy khác (không cần mạng) để sử dụng.",
+                                                                                path.display()
+                                                                            ),
+                                                                            false,
+                                                                        );
+                                                                    }
+                                                                    Err(e) => {
+                                                                        self.show_alert("Ghi khóa USB thất bại", e, true);
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else {
+                                                            ui.label(txt("USB thiếu Serial", 11.0, th.warning));
+                                                        }
+                                                    });
+                                                });
+                                            });
+                                        ui.add_space(4.0);
+                                    }
+                                }
+                            }
+                            ui.add_space(12.0);
+                            if modal_button(ui, th, dialog_w, "Đóng", false, true).clicked() {
+                                self.modal = Modal::None;
+                            }
+                        } else {
+                            ui.label(txt("Nhập mã bản quyền hoặc chọn file .key:", 12.0, th.muted));
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.key_input)
+                                    .hint_text("MCGS-XXXX-XXXX-XXXX")
+                                    .desired_width(dialog_w - 8.0),
+                            );
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let half_w = (dialog_w - 6.0) / 2.0;
+                                if modal_button(ui, th, half_w, "Kích hoạt", true, true).clicked() {
+                                    match license::activate(&self.key_input) {
+                                        Ok(st) => {
+                                            let via_usb = st.active_via_usb.clone();
+                                            self.license = st;
+                                            self.key_input.clear();
+                                            self.modal = Modal::None;
+                                            if let Some(u) = via_usb {
+                                                self.push_log(format!("[OK] Kích hoạt USB Key thành công ({u})."));
+                                            } else {
+                                                self.push_log("[OK] Kích hoạt thành công.".into());
+                                            }
+                                        }
+                                        Err(e) => {
+                                            self.show_alert("Kích hoạt thất bại", e, true);
+                                        }
+                                    }
+                                }
+                                if modal_button(ui, th, half_w, "Chọn file .key…", false, true).clicked() {
+                                    if let Some(p) = rfd::FileDialog::new()
+                                        .add_filter("MCGS License Key (*.key)", &["key", "txt"])
+                                        .pick_file()
+                                    {
+                                        match license::activate_from_file(&p) {
+                                            Ok(st) => {
+                                                let via_usb = st.active_via_usb.clone();
+                                                self.license = st;
+                                                self.key_input.clear();
+                                                self.modal = Modal::None;
+                                                if let Some(u) = via_usb {
+                                                    self.push_log(format!("[OK] Đã kích hoạt USB Key từ file ({u})."));
+                                                } else {
+                                                    self.push_log("[OK] Đã kích hoạt bản đầy đủ từ file .key.".into());
+                                                }
+                                            }
+                                            Err(e) => {
+                                                self.show_alert("Kích hoạt thất bại", e, true);
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(txt("Mã máy:", 11.5, th.muted));
+                                ui.label(txt_b(self.license.machine_id.clone(), 11.5, th.accent));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if mini_header_button(ui, th, "Sao chép", true).clicked() {
+                                        ctx.copy_text(self.license.machine_id.clone());
+                                    }
+                                });
+                            });
+                            ui.add_space(10.0);
+                            if modal_button(ui, th, dialog_w, "Đóng", false, true).clicked() {
+                                self.modal = Modal::None;
+                            }
                         }
                     }
                     Modal::Update => {
@@ -2408,7 +2420,7 @@ impl App {
                     }
                     Modal::Alert => {
                         ui.add_space(4.0);
-                        let color = if self.alert_is_error { th.danger } else { th.warning };
+                        let color = if self.alert_is_error { th.danger } else { th.text };
                         ui.label(txt(self.alert_message.clone(), 13.0, color));
                         ui.add_space(16.0);
                         if modal_button(ui, th, ui.available_width(), "Đóng", true, true).clicked() {
@@ -2422,7 +2434,7 @@ impl App {
     }
 }
 
-/// Nút modal với chữ luôn căn giữa tuyệt đối.
+/// Nút modal với chữ luôn căn giữa tuyệt đối (góc vuông WinForms).
 fn modal_button(
     ui: &mut egui::Ui,
     th: &Theme,
@@ -2432,7 +2444,7 @@ fn modal_button(
     enabled: bool,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(width.max(80.0), 34.0),
+        Vec2::new(width.max(80.0), 32.0),
         if enabled { egui::Sense::click() } else { egui::Sense::hover() },
     );
     let p = ui.painter();
@@ -2449,15 +2461,15 @@ fn modal_button(
         let f = if resp.hovered() && enabled { th.hover_bg } else { th.panel_alt };
         (f, Stroke::new(1.0_f32, th.border_strong), if enabled { th.text } else { th.muted })
     };
-    p.rect_filled(rect, Rounding::same(4.0), fill);
+    p.rect_filled(rect, Rounding::same(2.0), fill);
     if stroke != Stroke::NONE {
-        p.rect_stroke(rect, Rounding::same(4.0), stroke);
+        p.rect_stroke(rect, Rounding::same(2.0), stroke);
     }
     p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        FontId::new(13.0, FontFamily::Name("bold".into())),
+        FontId::new(12.5, FontFamily::Name("bold".into())),
         text_color,
     );
     resp
@@ -2468,7 +2480,7 @@ fn group_box(ui: &mut egui::Ui, th: &Theme, title: &str, body: impl FnOnce(&mut 
     egui::Frame::none()
         .fill(th.panel)
         .stroke(Stroke::new(1.0_f32, th.border))
-        .rounding(Rounding::same(6.0))
+        .rounding(Rounding::same(2.0))
         .inner_margin(Margin::same(10.0))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -2478,13 +2490,13 @@ fn group_box(ui: &mut egui::Ui, th: &Theme, title: &str, body: impl FnOnce(&mut 
         });
 }
 
-/// Thẻ badge nhỏ dạng pill.
+/// Thẻ badge nhỏ dạng WinForms phẳng.
 fn pill_badge(ui: &mut egui::Ui, label: &str, text_color: Color32, fill: Color32, border: Color32) {
     egui::Frame::none()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::symmetric(7.0, 2.0))
+        .rounding(Rounding::same(2.0))
+        .inner_margin(Margin::symmetric(6.0, 2.0))
         .show(ui, |ui| {
             ui.label(txt_b(label, 11.0, text_color));
         });
@@ -2495,7 +2507,7 @@ fn stat_tile(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, count: usiz
     egui::Frame::none()
         .fill(th.panel_alt)
         .stroke(Stroke::new(1.0_f32, th.border))
-        .rounding(Rounding::same(4.0))
+        .rounding(Rounding::same(2.0))
         .inner_margin(Margin::symmetric(8.0, 5.0))
         .show(ui, |ui| {
             ui.set_min_width((width - 18.0).max(40.0));
@@ -2506,34 +2518,19 @@ fn stat_tile(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, count: usiz
         });
 }
 
-/// Nút chuyển chế độ Sáng / Tối với icon vẽ vector sắc nét.
+/// Nút chuyển chế độ Sáng / Tối phẳng chuẩn WinForms.
 fn theme_toggle_button(ui: &mut egui::Ui, th: &Theme) -> egui::Response {
     let label = if th.dark { "Sáng" } else { "Tối" };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 22.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(56.0, 22.0), egui::Sense::click());
     let p = ui.painter();
     let fill = if resp.hovered() { th.hover_bg } else { th.panel_alt };
-    p.rect_filled(rect, Rounding::same(11.0), fill);
-    p.rect_stroke(rect, Rounding::same(11.0), Stroke::new(1.0_f32, th.border));
-    let ic = Pos2::new(rect.min.x + 14.0, rect.center().y);
-    if th.dark {
-        // Icon mặt trời (chuyển sang Sáng)
-        p.circle_filled(ic, 4.0, th.accent);
-        for deg in [0.0_f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
-            let rad = deg.to_radians();
-            let a = Pos2::new(ic.x + rad.cos() * 5.8, ic.y + rad.sin() * 5.8);
-            let b = Pos2::new(ic.x + rad.cos() * 7.5, ic.y + rad.sin() * 7.5);
-            p.line_segment([a, b], Stroke::new(1.2_f32, th.accent));
-        }
-    } else {
-        // Icon mặt trăng khuyết (chuyển sang Tối)
-        p.circle_filled(ic, 5.2, th.info);
-        p.circle_filled(Pos2::new(ic.x + 2.4, ic.y - 1.6), 4.4, fill);
-    }
+    p.rect_filled(rect, Rounding::same(2.0), fill);
+    p.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, th.border));
     p.text(
-        Pos2::new(rect.min.x + 26.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
         label,
-        FontId::new(11.5, FontFamily::Name("bold".into())),
+        FontId::new(11.5, FontFamily::Proportional),
         th.text,
     );
     resp.on_hover_text(if th.dark {
@@ -2543,12 +2540,12 @@ fn theme_toggle_button(ui: &mut egui::Ui, th: &Theme) -> egui::Response {
     })
 }
 
-/// Nút nhỏ trong header khung Tiến độ & Kết quả.
+/// Nút nhỏ trong header khung Tiến trình.
 fn mini_header_button(ui: &mut egui::Ui, th: &Theme, label: &str, enabled: bool) -> egui::Response {
     let btn = egui::Button::new(txt(label, 11.5, if enabled { th.text } else { th.muted }))
         .fill(th.panel_alt)
         .stroke(Stroke::new(1.0_f32, th.border))
-        .rounding(Rounding::same(4.0))
+        .rounding(Rounding::same(2.0))
         .min_size(Vec2::new(0.0, 24.0));
     ui.add_enabled(enabled, btn)
 }
@@ -2558,8 +2555,8 @@ fn compact_button(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, enable
     let btn = egui::Button::new(txt(label, 11.5, if enabled { th.text } else { th.muted }))
         .fill(th.panel_alt)
         .stroke(Stroke::new(1.0_f32, th.border))
-        .rounding(Rounding::same(4.0))
-        .min_size(Vec2::new(width, 28.0));
+        .rounding(Rounding::same(2.0))
+        .min_size(Vec2::new(width, 26.0));
     ui.add_enabled(enabled, btn)
 }
 
@@ -2568,81 +2565,81 @@ fn side_button(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, enabled: 
     let btn = egui::Button::new(txt(label, 12.0, if enabled { th.text } else { th.muted }))
         .fill(th.panel_alt)
         .stroke(Stroke::new(1.0_f32, th.border))
-        .rounding(Rounding::same(4.0))
-        .min_size(Vec2::new(width, 32.0));
+        .rounding(Rounding::same(2.0))
+        .min_size(Vec2::new(width, 30.0));
     ui.add_enabled(enabled, btn)
 }
 
-/// Nút Chọn thư mục với icon thư mục vàng vẽ tay (hình học).
+/// Nút Chọn thư mục chuẩn WinForms (icon đường nét đơn sắc).
 fn folder_button(ui: &mut egui::Ui, th: &Theme, width: f32, enabled: bool) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, 40.0), egui::Sense::click());
+        ui.allocate_exact_size(Vec2::new(width, 34.0), egui::Sense::click());
     let p = ui.painter();
-    let fill = if resp.hovered() && enabled {
-        th.hover_bg
-    } else {
-        th.panel_alt
-    };
-    p.rect_filled(rect, Rounding::same(4.0), fill);
-    p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, th.border_strong));
-    let label_w = 118.0;
+    let fill = if resp.hovered() && enabled { th.hover_bg } else { th.panel_alt };
+    let border = if resp.hovered() && enabled { th.accent } else { th.border_strong };
+    let fg = if enabled { th.text } else { th.muted };
+    p.rect_filled(rect, Rounding::same(2.0), fill);
+    p.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, border));
+    let label_w = 112.0;
     let icon_x = rect.center().x - label_w / 2.0;
     let cy = rect.center().y;
-    let body = Rect::from_min_size(Pos2::new(icon_x, cy - 6.0), Vec2::new(19.0, 13.0));
-    p.rect_filled(body, Rounding::same(2.0), Color32::from_rgb(0xe8, 0xa3, 0x3d));
-    let tab = Rect::from_min_size(Pos2::new(icon_x, cy - 9.0), Vec2::new(8.5, 4.0));
-    p.rect_filled(tab, Rounding::same(1.5), Color32::from_rgb(0xe8, 0xa3, 0x3d));
-    let front = Rect::from_min_size(Pos2::new(icon_x, cy - 3.0), Vec2::new(19.0, 10.0));
-    p.rect_filled(front, Rounding::same(2.0), Color32::from_rgb(0xff, 0xcf, 0x6b));
+    let body = Rect::from_min_size(Pos2::new(icon_x, cy - 5.0), Vec2::new(16.0, 11.0));
+    p.rect_stroke(body, Rounding::same(1.0), Stroke::new(1.3_f32, fg));
+    p.line_segment(
+        [Pos2::new(icon_x, cy - 5.0), Pos2::new(icon_x + 6.5, cy - 7.5)],
+        Stroke::new(1.3_f32, fg),
+    );
+    p.line_segment(
+        [Pos2::new(icon_x + 6.5, cy - 7.5), Pos2::new(icon_x + 9.0, cy - 5.0)],
+        Stroke::new(1.3_f32, fg),
+    );
     p.text(
-        Pos2::new(icon_x + 26.0, cy),
+        Pos2::new(icon_x + 22.0, cy),
         egui::Align2::LEFT_CENTER,
         "Chọn thư mục",
-        FontId::new(13.5, FontFamily::Name("bold".into())),
-        if enabled { th.text } else { th.muted },
+        FontId::new(12.5, FontFamily::Name("bold".into())),
+        fg,
     );
     resp
 }
 
-/// Nút Chọn file .MCP lẻ (gỡ mật khẩu trực tiếp) với icon tài liệu vẽ tay.
+/// Nút Chọn file .MCP lẻ chuẩn WinForms (icon tài liệu nét mảnh đơn sắc).
 fn file_mcp_button(ui: &mut egui::Ui, th: &Theme, width: f32, enabled: bool) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, 36.0), egui::Sense::click());
+        ui.allocate_exact_size(Vec2::new(width, 34.0), egui::Sense::click());
     let p = ui.painter();
-    let fill = if resp.hovered() && enabled {
-        th.hover_bg
-    } else {
-        th.panel_alt
-    };
-    p.rect_filled(rect, Rounding::same(4.0), fill);
-    p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, th.border_strong));
-    let label_w = 122.0;
+    let fill = if resp.hovered() && enabled { th.hover_bg } else { th.panel_alt };
+    let border = if resp.hovered() && enabled { th.accent } else { th.border_strong };
+    let fg = if enabled { th.text } else { th.muted };
+    p.rect_filled(rect, Rounding::same(2.0), fill);
+    p.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, border));
+    let label_w = 114.0;
     let icon_x = rect.center().x - label_w / 2.0;
     let cy = rect.center().y;
-    let doc = Rect::from_min_size(Pos2::new(icon_x + 2.0, cy - 8.0), Vec2::new(14.0, 16.0));
-    p.rect_filled(doc, Rounding::same(2.0), th.info);
+    let doc = Rect::from_min_size(Pos2::new(icon_x + 2.0, cy - 7.0), Vec2::new(12.0, 14.0));
+    p.rect_stroke(doc, Rounding::same(1.0), Stroke::new(1.3_f32, fg));
     p.line_segment(
-        [Pos2::new(icon_x + 5.0, cy - 2.0), Pos2::new(icon_x + 13.0, cy - 2.0)],
-        Stroke::new(1.4_f32, Color32::WHITE),
+        [Pos2::new(icon_x + 4.5, cy - 2.0), Pos2::new(icon_x + 11.5, cy - 2.0)],
+        Stroke::new(1.2_f32, fg),
     );
     p.line_segment(
-        [Pos2::new(icon_x + 5.0, cy + 2.5), Pos2::new(icon_x + 11.0, cy + 2.5)],
-        Stroke::new(1.4_f32, Color32::WHITE),
+        [Pos2::new(icon_x + 4.5, cy + 2.0), Pos2::new(icon_x + 9.5, cy + 2.0)],
+        Stroke::new(1.2_f32, fg),
     );
     p.text(
-        Pos2::new(icon_x + 24.0, cy),
+        Pos2::new(icon_x + 21.0, cy),
         egui::Align2::LEFT_CENTER,
         "Chọn file .MCP",
-        FontId::new(13.0, FontFamily::Name("bold".into())),
-        if enabled { th.text } else { th.muted },
+        FontId::new(12.5, FontFamily::Name("bold".into())),
+        fg,
     );
     resp
 }
 
-/// Nút CHẠY chính với icon tam giác play vẽ tay.
+/// Nút CHẠY chính chuẩn WinForms (1 màu nhấn xanh hệ thống).
 fn run_button(ui: &mut egui::Ui, th: &Theme, width: f32, enabled: bool) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, 42.0), egui::Sense::click());
+        ui.allocate_exact_size(Vec2::new(width, 36.0), egui::Sense::click());
     let p = ui.painter();
     let fill = if !enabled {
         th.accent_disabled
@@ -2651,23 +2648,23 @@ fn run_button(ui: &mut egui::Ui, th: &Theme, width: f32, enabled: bool) -> egui:
     } else {
         th.accent
     };
-    p.rect_filled(rect, Rounding::same(4.0), fill);
+    p.rect_filled(rect, Rounding::same(2.0), fill);
     let cy = rect.center().y;
-    let cx = rect.center().x - 32.0;
+    let cx = rect.center().x - 28.0;
     p.add(egui::Shape::convex_polygon(
         vec![
-            Pos2::new(cx, cy - 6.5),
-            Pos2::new(cx + 11.0, cy),
-            Pos2::new(cx, cy + 6.5),
+            Pos2::new(cx, cy - 5.5),
+            Pos2::new(cx + 9.5, cy),
+            Pos2::new(cx, cy + 5.5),
         ],
         th.accent_text,
         Stroke::NONE,
     ));
     p.text(
-        Pos2::new(cx + 18.0, cy),
+        Pos2::new(cx + 16.0, cy),
         egui::Align2::LEFT_CENTER,
         "CHẠY",
-        FontId::new(14.5, FontFamily::Name("bold".into())),
+        FontId::new(13.5, FontFamily::Name("bold".into())),
         th.accent_text,
     );
     resp
