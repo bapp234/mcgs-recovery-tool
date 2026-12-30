@@ -500,14 +500,14 @@ impl Theme {
     fn light() -> Self {
         Self {
             dark: false,
-            bg: Color32::from_rgb(0xf3, 0xf3, 0xf3),
+            bg: Color32::from_rgb(0xea, 0xea, 0xea),
             bar: Color32::from_rgb(0xff, 0xff, 0xff),
             panel: Color32::from_rgb(0xff, 0xff, 0xff),
-            panel_alt: Color32::from_rgb(0xf9, 0xf9, 0xf9),
-            border: Color32::from_rgb(0xd1, 0xd1, 0xd1),
-            border_strong: Color32::from_rgb(0xad, 0xad, 0xad),
+            panel_alt: Color32::from_rgb(0xf2, 0xf3, 0xf5),
+            border: Color32::from_rgb(0xb8, 0xb8, 0xb8),
+            border_strong: Color32::from_rgb(0x88, 0x88, 0x88),
             text: Color32::from_rgb(0x1b, 0x1b, 0x1b),
-            muted: Color32::from_rgb(0x61, 0x61, 0x61),
+            muted: Color32::from_rgb(0x55, 0x55, 0x55),
             accent: Color32::from_rgb(0x00, 0x78, 0xd4),
             accent_hover: Color32::from_rgb(0x10, 0x6e, 0xbe),
             accent_text: Color32::WHITE,
@@ -519,24 +519,24 @@ impl Theme {
             danger: Color32::from_rgb(0xc4, 0x2b, 0x1c),
             danger_bg: Color32::from_rgb(0xfd, 0xe7, 0xe9),
             info: Color32::from_rgb(0x00, 0x5a, 0x9e),
-            log_bg: Color32::from_rgb(0xfa, 0xfa, 0xfa),
-            progress_track: Color32::from_rgb(0xe1, 0xe1, 0xe1),
-            hover_bg: Color32::from_rgb(0xe5, 0xf1, 0xfb),
-            active_bg: Color32::from_rgb(0xcc, 0xe4, 0xf7),
+            log_bg: Color32::from_rgb(0xf7, 0xf7, 0xf7),
+            progress_track: Color32::from_rgb(0xd8, 0xd8, 0xd8),
+            hover_bg: Color32::from_rgb(0xdc, 0xeb, 0xf9),
+            active_bg: Color32::from_rgb(0xc2, 0xdf, 0xf7),
         }
     }
 
     fn dark() -> Self {
         Self {
             dark: true,
-            bg: Color32::from_rgb(0x1e, 0x1e, 0x1e),
-            bar: Color32::from_rgb(0x25, 0x25, 0x26),
-            panel: Color32::from_rgb(0x25, 0x25, 0x26),
-            panel_alt: Color32::from_rgb(0x2d, 0x2d, 0x30),
-            border: Color32::from_rgb(0x3e, 0x3e, 0x42),
-            border_strong: Color32::from_rgb(0x55, 0x55, 0x58),
-            text: Color32::from_rgb(0xe8, 0xe8, 0xe8),
-            muted: Color32::from_rgb(0x9d, 0x9d, 0x9d),
+            bg: Color32::from_rgb(0x18, 0x18, 0x18),
+            bar: Color32::from_rgb(0x23, 0x23, 0x25),
+            panel: Color32::from_rgb(0x24, 0x24, 0x26),
+            panel_alt: Color32::from_rgb(0x30, 0x30, 0x34),
+            border: Color32::from_rgb(0x4d, 0x4d, 0x52),
+            border_strong: Color32::from_rgb(0x6e, 0x6e, 0x75),
+            text: Color32::from_rgb(0xee, 0xee, 0xee),
+            muted: Color32::from_rgb(0xa4, 0xa4, 0xaa),
             accent: Color32::from_rgb(0x00, 0x78, 0xd4),
             accent_hover: Color32::from_rgb(0x1c, 0x8c, 0xe0),
             accent_text: Color32::WHITE,
@@ -548,9 +548,9 @@ impl Theme {
             danger: Color32::from_rgb(0xf1, 0x6c, 0x68),
             danger_bg: Color32::from_rgb(0x3b, 0x1c, 0x1d),
             info: Color32::from_rgb(0x4f, 0xa8, 0xf2),
-            log_bg: Color32::from_rgb(0x1a, 0x1a, 0x1a),
-            progress_track: Color32::from_rgb(0x3a, 0x3a, 0x3d),
-            hover_bg: Color32::from_rgb(0x33, 0x37, 0x3d),
+            log_bg: Color32::from_rgb(0x1b, 0x1b, 0x1d),
+            progress_track: Color32::from_rgb(0x42, 0x42, 0x47),
+            hover_bg: Color32::from_rgb(0x3a, 0x3f, 0x47),
             active_bg: Color32::from_rgb(0x09, 0x47, 0x71),
         }
     }
@@ -567,8 +567,8 @@ impl Theme {
         visuals.override_text_color = Some(self.text);
         visuals.widgets.noninteractive.bg_fill = self.panel;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, self.border);
-        visuals.widgets.inactive.bg_fill = self.panel;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, self.border);
+        visuals.widgets.inactive.bg_fill = self.panel_alt;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, self.border_strong);
         visuals.widgets.hovered.bg_fill = self.hover_bg;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, self.accent);
         visuals.widgets.active.bg_fill = self.active_bg;
@@ -726,6 +726,11 @@ enum GuiMsg {
     UpdateDone,
 }
 
+enum AuthMsg {
+    Activated(Result<license::LicenseState, String>, bool),
+    UsbBound(Result<PathBuf, String>),
+}
+
 /// Rút gọn đường dẫn dài để hiện cột trái: giữ đầu + đuôi.
 fn shorten_path(path: &str, max: usize) -> String {
     let chars: Vec<char> = path.chars().collect();
@@ -807,6 +812,11 @@ struct App {
     alert_message: String,
     alert_is_error: bool,
     usb_drives: Vec<license::UsbDriveInfo>,
+    usb_scanning: bool,
+    usb_rx: Option<Receiver<Vec<license::UsbDriveInfo>>>,
+    auth_busy: bool,
+    auth_busy_text: String,
+    auth_rx: Option<Receiver<AuthMsg>>,
 }
 
 impl Default for App {
@@ -864,6 +874,11 @@ impl Default for App {
             alert_message: String::new(),
             alert_is_error: false,
             usb_drives: Vec::new(),
+            usb_scanning: false,
+            usb_rx: None,
+            auth_busy: false,
+            auth_busy_text: String::new(),
+            auth_rx: None,
         }
     }
 }
@@ -1164,8 +1179,65 @@ impl App {
 
     fn open_activate_modal(&mut self) {
         self.menu = Menu::None;
-        self.usb_drives = license::list_usb_drives();
         self.modal = Modal::Activate;
+        if self.license.full && self.license.short_key.is_some() {
+            self.spawn_usb_scan();
+        }
+    }
+
+    fn spawn_usb_scan(&mut self) {
+        if self.usb_scanning {
+            return;
+        }
+        self.usb_scanning = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.usb_rx = Some(rx);
+        std::thread::spawn(move || {
+            let drives = license::list_usb_drives();
+            let _ = tx.send(drives);
+        });
+    }
+
+    fn spawn_activate(&mut self, key: String) {
+        if self.auth_busy {
+            return;
+        }
+        self.auth_busy = true;
+        self.auth_busy_text = "Đang kiểm tra và kích hoạt bản quyền…".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.auth_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = license::activate(&key);
+            let _ = tx.send(AuthMsg::Activated(res, false));
+        });
+    }
+
+    fn spawn_activate_file(&mut self, path: PathBuf) {
+        if self.auth_busy {
+            return;
+        }
+        self.auth_busy = true;
+        self.auth_busy_text = "Đang đọc và kích hoạt file .key…".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.auth_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = license::activate_from_file(&path);
+            let _ = tx.send(AuthMsg::Activated(res, true));
+        });
+    }
+
+    fn spawn_bind_usb(&mut self, short_key: String, drive: String, usb_id: String) {
+        if self.auth_busy {
+            return;
+        }
+        self.auth_busy = true;
+        self.auth_busy_text = format!("Đang ghi khóa vào USB {drive}…");
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.auth_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = license::bind_usb_online(&short_key, &drive, &usb_id);
+            let _ = tx.send(AuthMsg::UsbBound(res));
+        });
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -1217,7 +1289,58 @@ impl App {
                 });
             }
         }
-        if self.running || self.update_checking {
+        if let Some(urx) = &self.usb_rx {
+            if let Ok(drives) = urx.try_recv() {
+                self.usb_drives = drives;
+                self.usb_scanning = false;
+                self.usb_rx = None;
+            }
+        }
+        if let Some(arx) = &self.auth_rx {
+            if let Ok(msg) = arx.try_recv() {
+                self.auth_busy = false;
+                self.auth_busy_text.clear();
+                self.auth_rx = None;
+                match msg {
+                    AuthMsg::Activated(Ok(st), from_file) => {
+                        let via_usb = st.active_via_usb.clone();
+                        self.license = st;
+                        self.key_input.clear();
+                        self.modal = Modal::None;
+                        if let Some(u) = via_usb {
+                            self.push_log(if from_file {
+                                format!("[OK] Đã kích hoạt USB Key từ file ({u}).")
+                            } else {
+                                format!("[OK] Kích hoạt USB Key thành công ({u}).")
+                            });
+                        } else {
+                            self.push_log(if from_file {
+                                "[OK] Đã kích hoạt bản đầy đủ từ file .key.".into()
+                            } else {
+                                "[OK] Kích hoạt thành công.".into()
+                            });
+                        }
+                    }
+                    AuthMsg::Activated(Err(e), _) => {
+                        self.show_alert("Kích hoạt thất bại", e, true);
+                    }
+                    AuthMsg::UsbBound(Ok(path)) => {
+                        self.show_alert(
+                            "Ghi khóa USB thành công",
+                            format!(
+                                "Đã ghi file khóa vào {}.\nCắm USB này sang máy khác (không cần mạng) để sử dụng.",
+                                path.display()
+                            ),
+                            false,
+                        );
+                    }
+                    AuthMsg::UsbBound(Err(e)) => {
+                        self.show_alert("Ghi khóa USB thất bại", e, true);
+                    }
+                }
+            }
+        }
+        if self.running || self.update_checking || self.usb_scanning || self.auth_busy {
             ctx.request_repaint();
         }
     }
@@ -2256,14 +2379,21 @@ impl App {
                     }
                     Modal::Activate => {
                         let dialog_w = ui.available_width();
-                        if self.license.full {
-                            ui.add_space(4.0);
+                        if self.auth_busy {
+                            ui.add_space(10.0);
+                            ui.add(egui::Spinner::new().size(24.0).color(th.accent));
+                            ui.add_space(10.0);
+                            ui.label(txt(self.auth_busy_text.clone(), 12.5, th.text));
+                            ui.add_space(14.0);
+                            modal_button(ui, th, dialog_w, "Đang xử lý…", false, false);
+                        } else if self.license.full {
+                            ui.add_space(2.0);
                             if let Some(usb_info) = &self.license.active_via_usb {
                                 ui.label(txt_b(format!("✓ Đã kích hoạt (USB: {usb_info})"), 13.0, th.success));
                             } else {
                                 ui.label(txt_b("✓ Đã kích hoạt bản đầy đủ", 13.0, th.success));
                             }
-                            ui.add_space(4.0);
+                            ui.add_space(3.0);
                             if let Some(days) = self.license.days_remaining() {
                                 ui.label(txt(format!("Thời hạn: còn {days} ngày"), 12.0, th.muted));
                             } else {
@@ -2271,64 +2401,69 @@ impl App {
                             }
                             if let Some(sk) = self.license.short_key.clone() {
                                 ui.add_space(10.0);
-                                ui.separator();
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(txt_b("Ghi khóa vào USB (dùng offline máy khác)", 12.0, th.text));
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if mini_header_button(ui, th, "Quét USB", true).clicked() {
-                                            self.usb_drives = license::list_usb_drives();
+                                egui::Frame::none()
+                                    .fill(th.panel_alt)
+                                    .stroke(Stroke::new(1.0_f32, th.border_strong))
+                                    .rounding(Rounding::same(2.0))
+                                    .inner_margin(Margin::same(10.0))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(dialog_w - 22.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(txt_b("USB Key (dùng offline)", 12.0, th.text));
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if mini_header_button(ui, th, "Quét lại", !self.usb_scanning).clicked() {
+                                                    self.spawn_usb_scan();
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.separator();
+                                        ui.add_space(6.0);
+                                        if self.usb_scanning {
+                                            ui.horizontal(|ui| {
+                                                ui.add(egui::Spinner::new().size(15.0).color(th.accent));
+                                                ui.label(txt("Đang quét ổ USB…", 11.5, th.muted));
+                                            });
+                                        } else {
+                                            let drives = self.usb_drives.clone();
+                                            if drives.is_empty() {
+                                                ui.label(txt("Chưa phát hiện ổ USB nào đang cắm.", 11.5, th.muted));
+                                            } else {
+                                                for u in drives {
+                                                    egui::Frame::none()
+                                                        .fill(th.panel)
+                                                        .stroke(Stroke::new(1.0_f32, th.border))
+                                                        .rounding(Rounding::same(2.0))
+                                                        .inner_margin(Margin::symmetric(8.0, 6.0))
+                                                        .show(ui, |ui| {
+                                                            ui.set_min_width(ui.available_width());
+                                                            ui.horizontal(|ui| {
+                                                                ui.label(txt_b(
+                                                                    format!("{}  {}", u.drive, shorten_path(&u.model, 22)),
+                                                                    12.0,
+                                                                    th.text,
+                                                                ));
+                                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                    if let Some(uid) = u.usb_id.clone() {
+                                                                        let btn = egui::Button::new(txt_b("Ghi khóa", 11.5, th.accent_text))
+                                                                            .fill(th.accent)
+                                                                            .stroke(Stroke::NONE)
+                                                                            .rounding(Rounding::same(2.0))
+                                                                            .min_size(Vec2::new(76.0, 24.0));
+                                                                        if ui.add(btn).clicked() {
+                                                                            self.spawn_bind_usb(sk.clone(), u.drive.clone(), uid);
+                                                                        }
+                                                                    } else {
+                                                                        ui.label(txt("Thiếu Serial", 11.0, th.warning));
+                                                                    }
+                                                                });
+                                                            });
+                                                        });
+                                                    ui.add_space(4.0);
+                                                }
+                                            }
                                         }
                                     });
-                                });
-                                ui.add_space(6.0);
-                                let drives = self.usb_drives.clone();
-                                if drives.is_empty() {
-                                    ui.label(txt("Chưa phát hiện ổ USB nào đang cắm.", 11.5, th.muted));
-                                } else {
-                                    for u in drives {
-                                        egui::Frame::none()
-                                            .fill(th.panel_alt)
-                                            .stroke(Stroke::new(1.0_f32, th.border))
-                                            .rounding(Rounding::same(2.0))
-                                            .inner_margin(Margin::symmetric(8.0, 6.0))
-                                            .show(ui, |ui| {
-                                                ui.set_min_width(ui.available_width());
-                                                ui.horizontal(|ui| {
-                                                    ui.label(txt_b(format!("{} {}", u.drive, shorten_path(&u.model, 22)), 12.0, th.text));
-                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                        if let Some(uid) = u.usb_id.clone() {
-                                                            let btn = egui::Button::new(txt_b("Ghi khóa", 11.5, th.accent_text))
-                                                                .fill(th.accent)
-                                                                .stroke(Stroke::NONE)
-                                                                .rounding(Rounding::same(2.0))
-                                                                .min_size(Vec2::new(76.0, 24.0));
-                                                            if ui.add(btn).clicked() {
-                                                                match license::bind_usb_online(&sk, &u.drive, &uid) {
-                                                                    Ok(path) => {
-                                                                        self.show_alert(
-                                                                            "Ghi khóa USB thành công",
-                                                                            format!(
-                                                                                "Đã ghi file khóa vào {}.\nCắm USB này sang máy khác (không cần mạng) để sử dụng.",
-                                                                                path.display()
-                                                                            ),
-                                                                            false,
-                                                                        );
-                                                                    }
-                                                                    Err(e) => {
-                                                                        self.show_alert("Ghi khóa USB thất bại", e, true);
-                                                                    }
-                                                                }
-                                                            }
-                                                        } else {
-                                                            ui.label(txt("USB thiếu Serial", 11.0, th.warning));
-                                                        }
-                                                    });
-                                                });
-                                            });
-                                        ui.add_space(4.0);
-                                    }
-                                }
                             }
                             ui.add_space(12.0);
                             if modal_button(ui, th, dialog_w, "Đóng", false, true).clicked() {
@@ -2347,44 +2482,14 @@ impl App {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let half_w = (dialog_w - 6.0) / 2.0;
                                 if modal_button(ui, th, half_w, "Kích hoạt", true, true).clicked() {
-                                    match license::activate(&self.key_input) {
-                                        Ok(st) => {
-                                            let via_usb = st.active_via_usb.clone();
-                                            self.license = st;
-                                            self.key_input.clear();
-                                            self.modal = Modal::None;
-                                            if let Some(u) = via_usb {
-                                                self.push_log(format!("[OK] Kích hoạt USB Key thành công ({u})."));
-                                            } else {
-                                                self.push_log("[OK] Kích hoạt thành công.".into());
-                                            }
-                                        }
-                                        Err(e) => {
-                                            self.show_alert("Kích hoạt thất bại", e, true);
-                                        }
-                                    }
+                                    self.spawn_activate(self.key_input.clone());
                                 }
                                 if modal_button(ui, th, half_w, "Chọn file .key…", false, true).clicked() {
                                     if let Some(p) = rfd::FileDialog::new()
                                         .add_filter("MCGS License Key (*.key)", &["key", "txt"])
                                         .pick_file()
                                     {
-                                        match license::activate_from_file(&p) {
-                                            Ok(st) => {
-                                                let via_usb = st.active_via_usb.clone();
-                                                self.license = st;
-                                                self.key_input.clear();
-                                                self.modal = Modal::None;
-                                                if let Some(u) = via_usb {
-                                                    self.push_log(format!("[OK] Đã kích hoạt USB Key từ file ({u})."));
-                                                } else {
-                                                    self.push_log("[OK] Đã kích hoạt bản đầy đủ từ file .key.".into());
-                                                }
-                                            }
-                                            Err(e) => {
-                                                self.show_alert("Kích hoạt thất bại", e, true);
-                                            }
-                                        }
+                                        self.spawn_activate_file(p);
                                     }
                                 }
                             });
@@ -2525,7 +2630,7 @@ fn theme_toggle_button(ui: &mut egui::Ui, th: &Theme) -> egui::Response {
     let p = ui.painter();
     let fill = if resp.hovered() { th.hover_bg } else { th.panel_alt };
     p.rect_filled(rect, Rounding::same(2.0), fill);
-    p.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, th.border));
+    p.rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, th.border_strong));
     p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -2544,7 +2649,7 @@ fn theme_toggle_button(ui: &mut egui::Ui, th: &Theme) -> egui::Response {
 fn mini_header_button(ui: &mut egui::Ui, th: &Theme, label: &str, enabled: bool) -> egui::Response {
     let btn = egui::Button::new(txt(label, 11.5, if enabled { th.text } else { th.muted }))
         .fill(th.panel_alt)
-        .stroke(Stroke::new(1.0_f32, th.border))
+        .stroke(Stroke::new(1.0_f32, th.border_strong))
         .rounding(Rounding::same(2.0))
         .min_size(Vec2::new(0.0, 24.0));
     ui.add_enabled(enabled, btn)
@@ -2554,7 +2659,7 @@ fn mini_header_button(ui: &mut egui::Ui, th: &Theme, label: &str, enabled: bool)
 fn compact_button(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, enabled: bool) -> egui::Response {
     let btn = egui::Button::new(txt(label, 11.5, if enabled { th.text } else { th.muted }))
         .fill(th.panel_alt)
-        .stroke(Stroke::new(1.0_f32, th.border))
+        .stroke(Stroke::new(1.0_f32, th.border_strong))
         .rounding(Rounding::same(2.0))
         .min_size(Vec2::new(width, 26.0));
     ui.add_enabled(enabled, btn)
@@ -2564,7 +2669,7 @@ fn compact_button(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, enable
 fn side_button(ui: &mut egui::Ui, th: &Theme, width: f32, label: &str, enabled: bool) -> egui::Response {
     let btn = egui::Button::new(txt(label, 12.0, if enabled { th.text } else { th.muted }))
         .fill(th.panel_alt)
-        .stroke(Stroke::new(1.0_f32, th.border))
+        .stroke(Stroke::new(1.0_f32, th.border_strong))
         .rounding(Rounding::same(2.0))
         .min_size(Vec2::new(width, 30.0));
     ui.add_enabled(enabled, btn)
