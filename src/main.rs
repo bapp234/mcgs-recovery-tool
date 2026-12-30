@@ -639,6 +639,7 @@ enum Modal {
     Locale,
     About,
     Update,
+    Alert,
 }
 
 
@@ -792,10 +793,12 @@ struct App {
     locale_dont_ask: bool,
     dark_mode: bool,
     progress_anim: f32,
-    show_short_key: bool,
     centered: bool,
-    update_lines: Vec<String>,
+    update_status: String,
     update_checking: bool,
+    alert_title: String,
+    alert_message: String,
+    alert_is_error: bool,
 }
 
 impl Default for App {
@@ -846,10 +849,12 @@ impl Default for App {
             locale_dont_ask: false,
             dark_mode,
             progress_anim: 0.0,
-            show_short_key: false,
             centered: false,
-            update_lines: Vec::new(),
+            update_status: String::new(),
             update_checking: false,
+            alert_title: String::new(),
+            alert_message: String::new(),
+            alert_is_error: false,
         }
     }
 }
@@ -875,10 +880,19 @@ impl App {
         self.log.iter().map(|e| e.plain()).collect::<Vec<_>>().join("\n")
     }
 
+    fn show_alert(&mut self, title: impl Into<String>, message: impl Into<String>, is_error: bool) {
+        self.alert_title = title.into();
+        self.alert_message = message.into();
+        self.alert_is_error = is_error;
+        self.menu = Menu::None;
+        self.modal = Modal::Alert;
+    }
+
     fn refresh_queue(&mut self) {
         if self.running { return; }
         if self.folders.is_empty() {
-            self.push_log("[!!] Hàng đợi trống, chưa có thư mục nào để làm mới.".into());
+            self.push_log("[!!] Hàng đợi trống, chưa có mục nào để làm mới.".into());
+            self.show_alert("Cảnh báo", "Hàng đợi đang trống, chưa có mục nào để làm mới.", false);
             return;
         }
         let mut missing = 0usize;
@@ -976,6 +990,7 @@ impl App {
     fn open_output(&mut self) {
         if self.output_dir.trim().is_empty() {
             self.push_log("[!!] Chưa chọn thư mục xuất.".into());
+            self.show_alert("Cảnh báo", "Chưa chọn thư mục xuất.", false);
         } else {
             open_folder(Path::new(&self.output_dir));
         }
@@ -987,6 +1002,7 @@ impl App {
         }
         if self.folders.is_empty() {
             self.push_log("[!!] Chưa chọn thư mục backup hoặc file .MCP.".into());
+            self.show_alert("Cảnh báo", "Chưa chọn thư mục backup hoặc file .MCP.", false);
             return;
         }
         let selected_items: Vec<(usize, String)> = self
@@ -998,6 +1014,7 @@ impl App {
             .collect();
         if selected_items.is_empty() {
             self.push_log("[!!] Chưa tích chọn mục nào trong hàng đợi để chạy.".into());
+            self.show_alert("Cảnh báo", "Chưa tích chọn mục nào trong hàng đợi để chạy.", false);
             return;
         }
         if self.output_dir.trim().is_empty() {
@@ -1005,6 +1022,7 @@ impl App {
             self.choose_output();
             if self.output_dir.trim().is_empty() {
                 self.push_log("[!!] Chưa chọn thư mục xuất.".into());
+                self.show_alert("Cảnh báo", "Chưa chọn thư mục xuất.", false);
                 return;
             }
         }
@@ -1120,8 +1138,7 @@ impl App {
             self.modal = Modal::Update;
             return;
         }
-        self.update_lines.clear();
-        self.update_lines.push("[OK] Đang kiểm tra cập nhật…".into());
+        self.update_status = "Đang kiểm tra cập nhật…".into();
         self.update_checking = true;
         self.modal = Modal::Update;
         let (tx, rx) = channel::<GuiMsg>();
@@ -1154,9 +1171,9 @@ impl App {
                 }
             }
         }
-        self.push_log(
-            "[!!] Chưa có file hướng dẫn kèm theo (đặt Huong-dan-MCGS-Recovery-Tool.pdf cạnh file tool).".into(),
-        );
+        let msg = "Chưa có file hướng dẫn kèm theo (đặt Huong-dan-MCGS-Recovery-Tool.pdf cạnh file tool).";
+        self.push_log(format!("[!!] {msg}"));
+        self.show_alert("Cảnh báo", msg, false);
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -1188,8 +1205,8 @@ impl App {
                         .trim_start_matches("[XX]")
                         .trim()
                         .to_string();
-                    if self.update_lines.last().map(|s| s.as_str()) != Some(clean.as_str()) {
-                        self.update_lines.push(clean);
+                    if !clean.is_empty() {
+                        self.update_status = clean;
                     }
                 }
                 GuiMsg::UpdateDone => {
@@ -1755,33 +1772,6 @@ impl App {
                                     } else {
                                         ui.label(txt("Thời hạn: Vĩnh viễn", 11.5, th.muted));
                                     }
-                                    if let Some(sk) = &self.license.short_key {
-                                        ui.add_space(4.0);
-                                        let masked = if sk.len() >= 9 {
-                                            format!("{}-****-****-{}", &sk[..4], &sk[sk.len() - 4..])
-                                        } else {
-                                            "********".into()
-                                        };
-                                        ui.horizontal(|ui| {
-                                            ui.label(txt("Mã key:", 11.5, th.muted));
-                                            let shown = if self.show_short_key { sk.clone() } else { masked };
-                                            ui.label(txt_b(shown, 11.5, th.text));
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                let lbl = if self.show_short_key { "Ẩn" } else { "Hiện" };
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(txt(lbl, 11.0, th.muted))
-                                                            .fill(th.panel_alt)
-                                                            .stroke(Stroke::new(1.0_f32, th.border))
-                                                            .rounding(Rounding::same(4.0)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.show_short_key = !self.show_short_key;
-                                                }
-                                            });
-                                        });
-                                    }
                                 } else {
                                     ui.label(txt("Nhập mã bản quyền hoặc chọn file .key:", 11.5, th.muted));
                                     ui.add_space(4.0);
@@ -1795,12 +1785,7 @@ impl App {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         let half_w = 143.0;
-                                        let btn = egui::Button::new(txt_b("Kích hoạt", 12.5, th.accent_text))
-                                            .fill(th.accent)
-                                            .stroke(Stroke::NONE)
-                                            .rounding(Rounding::same(4.0))
-                                            .min_size(Vec2::new(half_w, 32.0));
-                                        if ui.add(btn).clicked() {
+                                        if modal_button(ui, th, half_w, "Kích hoạt", true, true).clicked() {
                                             match license::activate(&self.key_input) {
                                                 Ok(st) => {
                                                     let via_usb = st.active_via_usb.clone();
@@ -1813,17 +1798,14 @@ impl App {
                                                         self.push_log("[OK] Kích hoạt thành công.".into());
                                                     }
                                                 }
-                                                Err(e) => self.push_log(format!(
-                                                    "[XX] Kích hoạt thất bại: {e}"
-                                                )),
+                                                Err(e) => {
+                                                    self.push_log(format!("[XX] Kích hoạt thất bại: {e}"));
+                                                    close = true;
+                                                    self.show_alert("Kích hoạt thất bại", e, true);
+                                                }
                                             }
                                         }
-                                        let file_btn = egui::Button::new(txt_b("Chọn file .key…", 12.0, th.text))
-                                            .fill(th.panel_alt)
-                                            .stroke(Stroke::new(1.0_f32, th.border_strong))
-                                            .rounding(Rounding::same(4.0))
-                                            .min_size(Vec2::new(half_w, 32.0));
-                                        if ui.add(file_btn).clicked() {
+                                        if modal_button(ui, th, half_w, "Chọn file .key…", false, true).clicked() {
                                             if let Some(p) = rfd::FileDialog::new()
                                                 .add_filter("MCGS License Key (*.key)", &["key", "txt"])
                                                 .pick_file()
@@ -1840,9 +1822,11 @@ impl App {
                                                             self.push_log("[OK] Đã kích hoạt bản đầy đủ từ file .key.".into());
                                                         }
                                                     }
-                                                    Err(e) => self.push_log(format!(
-                                                        "[XX] Kích hoạt từ file thất bại: {e}"
-                                                    )),
+                                                    Err(e) => {
+                                                        self.push_log(format!("[XX] Kích hoạt từ file thất bại: {e}"));
+                                                        close = true;
+                                                        self.show_alert("Kích hoạt thất bại", e, true);
+                                                    }
                                                 }
                                             }
                                         }
@@ -2329,10 +2313,11 @@ impl App {
                 );
             });
         let title = match self.modal {
-            Modal::Locale => "Chưa đúng locale",
-            Modal::About => "Về tool này",
-            Modal::Update => "Kiểm tra cập nhật",
-            Modal::None => "",
+            Modal::Locale => "Chưa đúng locale".to_string(),
+            Modal::About => "Về tool này".to_string(),
+            Modal::Update => "Kiểm tra cập nhật".to_string(),
+            Modal::Alert => self.alert_title.clone(),
+            Modal::None => String::new(),
         };
         // Window đặt trên Order::Tooltip để luôn nổi TRÊN lớp mờ modal_dim (Order::Foreground),
         // đảm bảo nút Đóng và mọi nút trong modal bấm được bình thường.
@@ -2355,7 +2340,9 @@ impl App {
                     .inner_margin(Margin::same(18.0)),
             )
             .show(ctx, |ui| {
-                ui.set_max_width(410.0);
+                ui.set_min_width(340.0);
+                ui.set_max_width(400.0);
+                ui.vertical_centered(|ui| {
                 match self.modal {
                     Modal::Locale => {
                         ui.label(txt(
@@ -2363,7 +2350,7 @@ impl App {
                                 "Máy này đang để locale {}. McgsPro cần Chinese (Simplified) thì bảng Recipe và báo lỗi mới hiện đúng.",
                                 self.locale_name
                             ),
-                            13.5,
+                            13.0,
                             th.text,
                         ));
                         ui.add_space(10.0);
@@ -2374,82 +2361,106 @@ impl App {
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
                             let w = (ui.available_width() - 8.0) / 2.0;
-                            let change = egui::Button::new(txt_b("Đổi giúp tôi", 13.5, th.accent_text))
-                                .fill(th.accent)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::same(4.0))
-                                .min_size(Vec2::new(w, 36.0));
-                            if ui.add(change).clicked() {
+                            if modal_button(ui, th, w, "Đổi giúp tôi", true, true).clicked() {
                                 self.close_locale_modal(true);
                                 self.modal = Modal::None;
                                 match locale::change_to_zh_cn_and_restart() {
                                     Ok(()) => self.push_log(
                                         "[!!] Đang đổi locale sang zh-CN (cần bấm Yes ở hộp quyền quản trị). Máy sẽ khởi động lại sau 30 giây, hủy bằng lệnh shutdown /a.".into(),
                                     ),
-                                    Err(e) => self.push_log(format!(
-                                        "[XX] Không đổi được locale: {e}"
-                                    )),
+                                    Err(e) => {
+                                        self.push_log(format!("[XX] Không đổi được locale: {e}"));
+                                        self.show_alert("Lỗi", format!("Không đổi được locale: {e}"), true);
+                                    }
                                 }
                             }
-                            let later = egui::Button::new(txt("Để sau", 13.5, th.text))
-                                .fill(th.panel_alt)
-                                .stroke(Stroke::new(1.0_f32, th.border))
-                                .rounding(Rounding::same(4.0))
-                                .min_size(Vec2::new(w, 36.0));
-                            if ui.add(later).clicked() {
+                            if modal_button(ui, th, w, "Để sau", false, true).clicked() {
                                 self.close_locale_modal(false);
                                 self.modal = Modal::None;
                             }
                         });
                     }
                     Modal::About => {
+                        ui.add_space(4.0);
                         ui.label(txt_b("MCGS Recovery Tool", 15.5, th.text));
+                        ui.add_space(4.0);
                         ui.label(txt(
                             format!("Phiên bản {}", env!("CARGO_PKG_VERSION")),
                             13.0,
                             th.muted,
                         ));
-                        ui.add_space(8.0);
-                        ui.label(txt(
-                            "Khôi phục project McgsPro .MCP từ backup HMI: backup đầy đủ lấy file gốc, backup không upload dịch ngược từ runtime.",
-                            13.0,
-                            th.text,
-                        ));
                         ui.add_space(16.0);
-                        let btn = egui::Button::new(txt_b("Đóng", 13.5, th.accent_text))
-                            .fill(th.accent)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(4.0))
-                            .min_size(Vec2::new(ui.available_width(), 34.0));
-                        if ui.add(btn).clicked() {
+                        if modal_button(ui, th, ui.available_width(), "Đóng", true, true).clicked() {
                             self.modal = Modal::None;
                         }
                     }
                     Modal::Update => {
-                        for line in &self.update_lines {
-                            ui.label(txt(line.clone(), 13.0, th.text));
-                        }
+                        ui.add_space(6.0);
                         if self.update_checking {
+                            ui.add(egui::Spinner::new().size(24.0).color(th.accent));
                             ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(txt("Đang xử lý…", 12.5, th.muted));
-                            });
                         }
-                        ui.add_space(14.0);
-                        let btn = egui::Button::new(txt_b("Đóng", 13.5, th.accent_text))
-                            .fill(th.accent)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(4.0))
-                            .min_size(Vec2::new(ui.available_width(), 34.0));
-                        if ui.add_enabled(!self.update_checking, btn).clicked() {
+                        ui.label(txt(self.update_status.clone(), 13.0, th.text));
+                        ui.add_space(16.0);
+                        if modal_button(ui, th, ui.available_width(), "Đóng", true, !self.update_checking).clicked() {
+                            self.modal = Modal::None;
+                        }
+                    }
+                    Modal::Alert => {
+                        ui.add_space(4.0);
+                        let color = if self.alert_is_error { th.danger } else { th.warning };
+                        ui.label(txt(self.alert_message.clone(), 13.0, color));
+                        ui.add_space(16.0);
+                        if modal_button(ui, th, ui.available_width(), "Đóng", true, true).clicked() {
                             self.modal = Modal::None;
                         }
                     }
                     Modal::None => {}
                 }
+                });
             });
     }
+}
+
+/// Nút modal với chữ luôn căn giữa tuyệt đối.
+fn modal_button(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    width: f32,
+    label: &str,
+    primary: bool,
+    enabled: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(width.max(80.0), 34.0),
+        if enabled { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    let p = ui.painter();
+    let (fill, stroke, text_color) = if primary {
+        let f = if !enabled {
+            th.accent_disabled
+        } else if resp.hovered() {
+            th.accent_hover
+        } else {
+            th.accent
+        };
+        (f, Stroke::NONE, th.accent_text)
+    } else {
+        let f = if resp.hovered() && enabled { th.hover_bg } else { th.panel_alt };
+        (f, Stroke::new(1.0_f32, th.border_strong), if enabled { th.text } else { th.muted })
+    };
+    p.rect_filled(rect, Rounding::same(4.0), fill);
+    if stroke != Stroke::NONE {
+        p.rect_stroke(rect, Rounding::same(4.0), stroke);
+    }
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::new(13.0, FontFamily::Name("bold".into())),
+        text_color,
+    );
+    resp
 }
 
 /// Khung nhóm kiểu WinForms GroupBox.
