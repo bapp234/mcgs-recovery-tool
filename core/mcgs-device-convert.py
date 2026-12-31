@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Reverse-convert McgsPro 3.3.6 runtime MCGS_DEV / MCGS_CTRLDOC objects
+"""Reverse-convert McgsPro 3.3.6 / 3.5.x runtime MCGS_DEV / MCGS_CTRLDOC objects
 into editor WndDevice / WndControl lbObjects blobs.
 
-Verified byte-for-byte on the supplied sample (see --check):
-  MCGS_DEV     258911 -> WndDevice  449588 bytes
+Supports multi-device projects combining CDevHalTcpip parents (with child
+CDevDll drivers: H5U, H3U, AM600, Siemens_1200, etc.) and standalone CDevDll
+devices (OPC UA server, CODESYS free-tag, etc.).
+
+Verified byte-for-byte on supplied samples (see --check):
+  MCGS_DEV     258911 -> WndDevice  449588 bytes (H5U + OPC UA)
+  MCGS_DEV     978647 -> WndDevice 1726725 bytes (H5U)
   MCGS_CTRLDOC   2885 -> WndControl   1032 bytes
 
 Device conversion needs the editor ObjData blob for variable names
@@ -54,16 +59,6 @@ class Cursor:
         """Runtime text: u32 byte length + UTF-8."""
         return self.take(self.u32()).decode("utf-8")
 
-    def path(self):
-        """Driver path: length excludes the final character, which is
-        stored raw after the counted bytes, then a 00 00 00 01 marker."""
-        raw = self.take(self.u32())
-        last = self.take(1)
-        marker = self.take(4)
-        if marker != b"\x00\x00\x00\x01":
-            raise ValueError(f"bad path marker {marker.hex()} at {self.pos}")
-        return (raw + last).decode("utf-8")
-
 
 def etext(value):
     """Editor MFC Unicode CString: ff fe ff <len> + UTF-16LE."""
@@ -72,11 +67,6 @@ def etext(value):
     if units < 0xFF:
         return b"\xff\xfe\xff" + bytes([units]) + payload
     return b"\xff\xfe\xff\xff" + struct.pack("<H", units) + payload
-
-
-def epath(value):
-    """Editor form of the driver path quirk above."""
-    return etext(value[:-1]) + value[-1].encode("utf-16le") + b"\x00\x00\x01"
 
 
 def read_etext(cursor):
@@ -179,21 +169,48 @@ def _channel_record(cursor):
     return var_id, kind, deal
 
 
-def _editor_channel(display, variable, var_id, kind, deal, deal_index):
+class MfcArchive:
+    """Tracks MFC CArchive runtime-class and object map IDs (1-based)."""
+
+    def __init__(self):
+        self.next_id = 1
+        self.class_ids = {}
+
+    def write_class(self, name):
+        """Return class tag bytes and register class on first occurrence."""
+        cid = self.class_ids.get(name)
+        if cid is None:
+            cid = self.next_id
+            self.class_ids[name] = cid
+            self.next_id += 1
+            raw = name.encode("ascii")
+            return b"\xff\xff\x00\x00" + struct.pack("<H", len(raw)) + raw
+        return struct.pack("<H", 0x8000 | cid)
+
+    def write_object(self):
+        """Reserve an object map ID for a serialized CObject instance."""
+        oid = self.next_id
+        self.next_id += 1
+        return oid
+
+
+def _editor_channel(display, variable, var_id, kind, deal, mfc):
     out = etext(display) + etext(variable) + etext("") + etext("")
     out += struct.pack("<iIiIB", var_id, kind, -1, 1, 1 if deal else 0)
     if deal is not None:
-        if deal_index == 0:
-            out += b"\x01\x00\xff\xff\x00\x00\x12\x00CDevDealMethodGCZH"
+        first = "CDevDealMethodGCZH" not in mfc.class_ids
+        out += b"\x01\x00" + mfc.write_class("CDevDealMethodGCZH")
+        mfc.write_object()
+        if first:
             out += deal + b"\x00" * 8
         else:
-            out += b"\x01\x00\x05\x80\x00\x00" + deal[2:] + b"\x00" * 8
+            out += b"\x00\x00" + deal[2:] + b"\x00" * 8
         out += etext("#通道处理:(5)|")
     return out
 
 
 def _register_definitions(blob, def_start):
-    """Driver register-group definitions (106-byte records)."""
+    """Driver register-group definitions (106-byte or 111-byte records)."""
     cursor = Cursor(blob, def_start)
     cursor.u32()  # 0x1f40
     groups = []
@@ -213,22 +230,175 @@ def _register_definitions(blob, def_start):
     return groups, cursor.pos
 
 
+def _try_parse_register_table_blob(raw_blob, ch_count):
+    """Family A: H5U/H3U-style register-table binary blob (42B header + 36B records + 0x1f40 defs)."""
+    if len(raw_blob) < 42 + ch_count * 36:
+        return None
+    if struct.unpack_from("<I", raw_blob, 4)[0] != 0x0E:
+        return None
+    def_start = 42 + ch_count * 36 - 4
+    if def_start + 8 > len(raw_blob) or struct.unpack_from("<I", raw_blob, def_start)[0] != 0x1F40:
+        return None
+    config_word = struct.unpack_from("<I", raw_blob, 8)[0]
+    bin_records = [struct.unpack_from("<9I", raw_blob, 42 + i * 36) for i in range(ch_count)]
+    groups, end_pos = _register_definitions(raw_blob, def_start)
+    if end_pos != len(raw_blob):
+        return None
+    displays = []
+    for fields in bin_records:
+        group, address, _enc, type_code, length, _z, access, _one, _z2 = fields
+        letter, fmt = groups[group]
+        disp = ACCESS[access] + letter + TYPE_SUFFIX[type_code] + (fmt % address)
+        if type_code == 90:
+            disp += f"_{length}"
+        displays.append(disp)
+    return config_word, displays
+
+
+def _try_parse_codesys_freetag_blob(raw_blob, ch_count):
+    """Family C: CODESYS free-tag blob (2 sections: config+type tree, then ch_count UTF-8 strings)."""
+    if len(raw_blob) < 24:
+        return None
+    payload = raw_blob[4:]
+    tot2, nsec, s0, s1 = struct.unpack_from("<4I", payload, 0)
+    if nsec != 2 or tot2 != len(payload) - 20 or s0 + s1 != tot2:
+        return None
+    sec1_off = 16 + s0
+    if sec1_off + 4 > len(payload):
+        return None
+    cnt = struct.unpack_from("<I", payload, sec1_off)[0]
+    if cnt != ch_count:
+        return None
+    p = sec1_off + 4
+    displays = []
+    for _ in range(cnt):
+        if p + 4 > len(payload):
+            return None
+        n = struct.unpack_from("<I", payload, p)[0]
+        p += 4
+        if p + n > len(payload):
+            return None
+        displays.append(payload[p:p + n].decode("utf-8"))
+        p += n
+    if p != len(payload):
+        return None
+    marker = b"\x09\x00\x00\x00MCGS_ROOT"
+    mi = payload.find(marker, 0, sec1_off)
+    config_word = struct.unpack_from("<I", payload, mi - 4)[0] if mi >= 4 else 0x4E22
+    return config_word, displays
+
+
+def _try_parse_opcua_blob(raw_blob, ch_count):
+    """Family D: OPC UA server blob (u32=0x7d0, u32=ch_count, u32=1, then triples + XML)."""
+    if len(raw_blob) < 16:
+        return None
+    payload = raw_blob[4:]
+    ver, cnt, one = struct.unpack_from("<3I", payload, 0)
+    if ver != 0x07D0 or cnt != ch_count or one != 1:
+        return None
+    probe = Cursor(payload, 12)
+    displays = []
+    try:
+        for _ in range(ch_count):
+            probe.text()
+            displays.append(probe.text())
+            probe.u32()
+    except (ValueError, UnicodeError):
+        return None
+    return 0xFFFFFFFF, displays
+
+
+def _try_parse_v20k_channel_table_blob(raw_blob, ch_count):
+    """Family B: 0x4e20..0x4e83 (20000+) standard PLC driver blob (AM600, Siemens_1200, etc.)."""
+    if len(raw_blob) < 14:
+        return None
+    payload = raw_blob[4:]
+    ver = struct.unpack_from("<H", payload, 0)[0]
+    if not (20000 <= ver <= 20099):
+        return None
+    if ch_count == 0:
+        return ver, []
+    max_cc_off = min(len(payload) - 4, 200)
+    for cc_off in range(6, max_cc_off, 4):
+        if struct.unpack_from("<I", payload, cc_off)[0] != ch_count:
+            continue
+        for prefix_bytes in (28, 32, 24, 20, 36, 40, 16, 44, 48):
+            for suffix_bytes in (0, 8, 4, 12, 16):
+                p = cc_off + 4
+                displays = []
+                ok = True
+                for _ in range(ch_count):
+                    if p + prefix_bytes + 4 > len(payload):
+                        ok = False
+                        break
+                    access = struct.unpack_from("<I", payload, p)[0]
+                    if access not in (0, 1, 2):
+                        ok = False
+                        break
+                    slen = struct.unpack_from("<I", payload, p + prefix_bytes)[0]
+                    if not (1 <= slen <= 128) or p + prefix_bytes + 4 + slen + suffix_bytes > len(payload):
+                        ok = False
+                        break
+                    sraw = payload[p + prefix_bytes + 4:p + prefix_bytes + 4 + slen]
+                    if b"\x00" in sraw:
+                        ok = False
+                        break
+                    try:
+                        s = sraw.decode("gbk")
+                    except UnicodeDecodeError:
+                        ok = False
+                        break
+                    if not all(ch.isprintable() for ch in s):
+                        ok = False
+                        break
+                    displays.append(s)
+                    p += prefix_bytes + 4 + slen + suffix_bytes
+                if ok and 0 <= len(payload) - p <= 64:
+                    return ver, displays
+    return None
+
+
+def _parse_driver_blob(raw_blob, ch_count, driver_name):
+    for fn in (
+        _try_parse_register_table_blob,
+        _try_parse_codesys_freetag_blob,
+        _try_parse_opcua_blob,
+        _try_parse_v20k_channel_table_blob,
+    ):
+        res = fn(raw_blob, ch_count)
+        if res is not None:
+            return res
+    raise ValueError(
+        f"unsupported driver private blob for '{driver_name}' ({len(raw_blob)}B, {ch_count} ch)"
+    )
+
+
 def _summarize_dev_header(runtime):
     """Đọc nhẹ tên thiết bị cha/driver/số kênh để báo cảnh báo khi fallback."""
     try:
         c = Cursor(runtime)
         if c.u8() != 2:
             return None
-        c.u32(); c.u32(); c.u32()
-        parent_name, _ = c.text(), c.text()
-        c.u32(); c.u32(); c.u32()
-        _, driver = c.text(), c.text()
         c.u32()
-        driver_path = c.path()
-        c.take(12)
-        ch = 0
-        while _channel_record(c) is not None:
-            ch += 1
+        dcnt = c.u32()
+        if dcnt == 0:
+            return None
+        dev_type = c.u32()
+        if dev_type in (0x1D, 0x1C):
+            parent_name, _ = c.text(), c.text()
+            c.u32()
+            c.u32()  # child_count
+            c.u32()  # child_type
+            _, driver = c.text(), c.text()
+        elif dev_type == 0x29:
+            parent_name, driver = c.text(), c.text()
+        else:
+            return None
+        c.u32()
+        driver_path = c.text()
+        c.u32()  # poll_ms
+        c.u8()   # enabled
+        _, _, ch = struct.unpack("<iII", c.take(12))
         return parent_name, driver, driver_path, ch
     except Exception:
         return None
@@ -255,6 +425,46 @@ def convert_device(runtime, objdata):
         return bytes(DOC_HEADER + b"\x00\x00")
 
 
+def _convert_cdevdll(c, names, mfc, is_child):
+    name = c.text()
+    driver = c.text()
+    flag_a = c.u32()
+    driver_path = c.text()
+    poll_ms = c.u32()
+    enabled = c.u8()
+    special_var, special_kind, ch_count = struct.unpack("<iII", c.take(12))
+    channels = []
+    for i in range(ch_count):
+        rec = _channel_record(c)
+        if rec is None:
+            raise ValueError(f"expected channel {i}/{ch_count} in '{driver}' at {c.pos}")
+        channels.append(rec)
+    blob_len = c.u32()
+    raw_blob = struct.pack("<I", blob_len) + c.take(blob_len)
+    config_word, displays = _parse_driver_blob(raw_blob, ch_count, driver)
+
+    out = bytearray()
+    out += mfc.write_class("CDevDll")
+    mfc.write_object()
+    out += etext(name) + etext(driver)
+    if is_child:
+        out += struct.pack("<IIIII", flag_a, 1, 4, 0, 0)
+    else:
+        out += struct.pack("<IIIII", flag_a, 0, 0, 0, 0)
+    out += etext(driver_path) + struct.pack("<IBI", poll_ms, enabled, config_word)
+
+    special_name = names.get(special_var, "") if special_var >= 0 else ""
+    out += etext("通讯状态") + etext(special_name) + etext("") + etext("")
+    out += struct.pack("<iIiIBI", special_var, special_kind, -1, 1, 0, ch_count)
+
+    for (var_id, kind, deal), display in zip(channels, displays):
+        variable = names.get(var_id, "") if var_id >= 0 else ""
+        out += _editor_channel(display, variable, var_id, kind, deal, mfc)
+
+    out += raw_blob
+    return bytes(out)
+
+
 def _convert_device_exact(runtime, objdata):
     names = objdata_names(objdata)
     c = Cursor(runtime)
@@ -264,112 +474,40 @@ def _convert_device_exact(runtime, objdata):
     device_count = c.u32()
     if device_count == 0:
         return bytes(DOC_HEADER + b"\x00\x00")
-    c.u32()                                # parent record length
-    parent_name, parent_display = c.text(), c.text()
-    c.u32()                                # 1
-    child_count = c.u32()
-    c.u32()                                # child record length
-    child_name, driver = c.text(), c.text()
-    c.u32()                                # 1
-    driver_path = c.path()
 
-    # First channel is the special communication-status channel.
-    special_var, special_kind, special_extra = struct.unpack("<iII", c.take(12))
-    channels = []
-    while True:
-        record = _channel_record(c)
-        if record is None:
-            break
-        channels.append(record)
-    segment_start = c.pos
-
-    # Binary driver-config segment: header 42 + 36-byte channel
-    # definitions (last one truncated to 32) + register definitions.
-    # It is byte-identical in the editor blob.
-    bin_header = runtime[segment_start:segment_start + 42]
-    config_word = struct.unpack_from("<I", bin_header, 8)[0]
-    bin_records = []
-    for i in range(len(channels)):
-        start = segment_start + 42 + i * 36
-        bin_records.append(struct.unpack_from("<9I", runtime, start))
-    def_start = segment_start + 42 + len(channels) * 36 - 4
-    groups, ip_start = _register_definitions(runtime, def_start)
-
+    mfc = MfcArchive()
     out = bytearray(DOC_HEADER)
     out += struct.pack("<H", device_count)
-    out += b"\xff\xff\x00\x00\x0c\x00CDevHalTcpip"
-    out += etext(parent_name) + etext(parent_display)
-    out += struct.pack("<IIII", 1, 0, 4, 0) + b"\x00\x00"
-    out += struct.pack("<H", child_count)
-    out += b"\xff\xff\x00\x00\x07\x00CDevDll"
-    out += etext(child_name) + etext(driver)
-    out += struct.pack("<IIIII", 1, 1, 4, 0, 0)
-    out += epath(driver_path)
-    out += struct.pack("<I", config_word)
 
-    out += etext("通讯状态") + etext(names[special_var]) + etext("") + etext("")
-    out += struct.pack("<iIiIB", special_var, special_kind, -1, 1, 0)
-    out += struct.pack("<I", special_extra)
+    for _ in range(device_count):
+        dev_type = c.u32()
+        if dev_type == 0x1D:               # CDevHalTcpip parent
+            parent_name = c.text()
+            parent_display = c.text()
+            parent_flag = c.u32()
+            child_count = c.u32()
+            out += mfc.write_class("CDevHalTcpip")
+            mfc.write_object()
+            out += etext(parent_name) + etext(parent_display)
+            out += struct.pack("<IIII", parent_flag, 0, 4, 0) + b"\x00\x00"
+            out += struct.pack("<H", child_count)
+            for _ in range(child_count):
+                child_type = c.u32()
+                if child_type != 0x1E:
+                    raise ValueError(f"unsupported child device type {child_type:#x} at {c.pos - 4}")
+                out += _convert_cdevdll(c, names, mfc, is_child=True)
+            out += b"\x00" * 6
+            ip1, ip2 = c.text(), c.text()
+            fixed = c.take(12)
+            tail_zero = c.u32()
+            out += etext(ip1) + etext(ip2) + fixed + struct.pack("<I", tail_zero)
+        elif dev_type == 0x29:             # Standalone CDevDll
+            out += _convert_cdevdll(c, names, mfc, is_child=False)
+        else:
+            raise ValueError(f"unsupported top-level device type {dev_type:#x} at {c.pos - 4}")
 
-    deal_index = 0
-    for (var_id, kind, deal), fields in zip(channels, bin_records):
-        group, address, _enc, type_code, length, _z, access, _one, _z2 = fields
-        letter, fmt = groups[group]
-        display = ACCESS[access] + letter + TYPE_SUFFIX[type_code] + (fmt % address)
-        if type_code == 90:                # STR
-            display += f"_{length}"
-        variable = names.get(var_id, "") if var_id >= 0 else ""
-        out += _editor_channel(display, variable, var_id, kind, deal, deal_index)
-        if deal is not None:
-            deal_index += 1
-
-    # Identical binary segment + register definitions, then 6 zero
-    # bytes before the IP pair / optional second (OPC UA) device.
-    out += runtime[segment_start:ip_start] + b"\x00" * 6
-
-    c.pos = ip_start
-    ip1, ip2 = c.text(), c.text()
-    fixed = c.take(12)
-    tail_zero = c.u32()
-    out += etext(ip1) + etext(ip2) + fixed + struct.pack("<I", tail_zero)
-    if child_count == 1 and c.pos == len(runtime):
-        return bytes(out)
-
-    c.u32()                                # record length
-    opc_name, opc_driver = c.text(), c.text()
-    c.u32()                                # 1
-    opc_path = c.path()
-    opc_special_var, opc_special_kind, opc_extra = struct.unpack("<iII", c.take(12))
-    opc_channels = []
-    while True:
-        record = _channel_record(c)
-        if record is None:
-            break
-        opc_channels.append(record)
-    suffix_start = c.pos
-
-    # OPC channel display names live in the suffix text list:
-    # entries of (identifier#type#0#0, identifier, type) then XML/cert.
-    displays = []
-    probe = Cursor(runtime, suffix_start + 16)  # suffix header
-    while len(displays) < len(opc_channels):
-        probe.text()
-        displays.append(probe.text())
-        probe.u32()
-
-    out += b"\x03\x80"                    # CDevDll class reference
-    out += etext(opc_name) + etext(opc_driver)
-    out += struct.pack("<I", 1) + b"\x00" * 16
-    out += epath(opc_path)
-    out += b"\xff\xff\xff\xff" + etext("通讯状态") + etext("") + etext("") + etext("")
-    out += struct.pack("<iIiIB", opc_special_var, opc_special_kind, -1, 1, 0)
-    out += struct.pack("<I", opc_extra)
-    for (var_id, kind, deal), display in zip(opc_channels, displays):
-        if deal is not None:
-            raise ValueError("OPC deal-method channel not supported")
-        variable = names.get(var_id, "") if var_id >= 0 else ""
-        out += _editor_channel(display, variable, var_id, kind, None, 0)
-    out += runtime[suffix_start:]
+    if c.pos != len(runtime):
+        raise ValueError(f"unconsumed trailing bytes: {c.pos}/{len(runtime)}")
     return bytes(out)
 
 
