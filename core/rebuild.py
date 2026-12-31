@@ -244,48 +244,58 @@ def window_header(data):
 
 
 def recipe_editor_blob(runtime):
-    """MCGS_RECIPE_GR1 runtime -> editor System/MCGS_RECIPE_GR1 blob.
+    """MCGS_RECIPE_* runtime -> editor System/MCGS_RECIPE_* blob.
 
-    Editor blob: float version 320.101 + etext(name) + '.' word +
-    etext('') + etext(label) + type + (etext(var1)+etext(var2)+word)*n +
-    etext('') + etext('0')*n.  The leading float is the recipe class
-    version (cf. control version floats, e.g. 0x5033 = 323.1); writing
-    0 there makes McgsPro reject the group definition, so F4 reports
-    所选配方组不存在，请重新进行关联 (selected recipe group does not
-    exist) on the DrawRecipe control even though MCGS_RECIPE_DATA and
-    the group blob are otherwise byte-identical to the editor original
-    (verified 2026-12-29 against chuong_trinh.MCP: 320.101 is the only
-    differing field).  Runtime tail after the fields is all zeros.
+    Runtime layout (version byte 0x0B):
+      u8  0x0B
+      text name, u32 col_cnt, text note, text label, u32 col0_typ,
+      (col_cnt - 1) * (text var1, text var2, u32 col_typ),
+      u32 row_cnt,
+      row_cnt * (u32 rcc == col_cnt, cells: text if col_typ==3 else f64).
     """
-    if len(runtime) < 16 or runtime[4] != 0:
+    if len(runtime) < 12 or runtime[0] != 0x0B:
         raise ValueError("unexpected recipe runtime header")
-    name = runtime[5:runtime.index(b".", 5)].decode("utf-8")
-    c = Cursor(runtime, 16)
-    label, typ = c.text(), c.u32()
-    fields = []
-    while True:
-        save = c.pos
-        try:
-            var1, var2, word = c.text(), c.text(), c.u32()
-        except (ValueError, UnicodeDecodeError):
-            c.pos = save
-            break
-        if not var1 or not var2:
-            # Terminator field ('.', '', 0); rest of runtime is zeros.
-            if var1 not in ("", "."):
-                c.pos = save
-            break
-        fields.append((var1, var2, word))
-    if any(runtime[c.pos:]):
-        raise ValueError("recipe runtime tail is not all zeros; "
-                         "supply --recipe-blob instead")
-    out = struct.pack("<f", 320.101) + etext(name) + struct.pack("<I", 0x2E)
-    out += etext("") + etext(label) + struct.pack("<I", typ)
+    c = Cursor(runtime, 1)
+    name = c.text()
+    col_cnt = c.u32()
+    note = c.text()
+    label = c.text()
+    col0_typ = c.u32()
+    fields = [(c.text(), c.text(), c.u32()) for _ in range(col_cnt - 1)]
+    row_cnt = c.u32()
+    col_types = [col0_typ] + [w for _, _, w in fields]
+    rows = []
+    for _ in range(row_cnt):
+        rcc = c.u32()
+        if rcc != col_cnt:
+            raise ValueError(f"recipe row col count {rcc} != {col_cnt}")
+        row = []
+        for ct in col_types:
+            if ct == 3:
+                row.append(c.text())
+            else:
+                val = struct.unpack("<d", c.take(8))[0]
+                if val == 0.0:
+                    row.append("0")
+                elif val == int(val) and abs(val) < 1e15:
+                    row.append(str(int(val)))
+                else:
+                    row.append(f"{val:g}")
+        rows.append(row)
+    if c.pos != len(runtime):
+        raise ValueError(f"recipe trailing bytes: {c.pos}/{len(runtime)}")
+
+    out = bytearray(struct.pack("<f", 320.101))
+    out += etext(name) + struct.pack("<I", col_cnt)
+    out += etext(note) + etext(label) + struct.pack("<I", col0_typ)
     for var1, var2, word in fields:
         out += etext(var1) + etext(var2) + struct.pack("<I", word)
-    out += struct.pack("<I", 1) + ".".encode("utf-16le")
-    out += etext("") + etext("0") * len(fields)
-    return name, out
+    out += struct.pack("<I", row_cnt)
+    for row in rows:
+        out += struct.pack("<H", col_cnt)
+        for cell in row:
+            out += etext(cell)
+    return name, bytes(out)
 
 
 def seed_blob(seed, table, name):

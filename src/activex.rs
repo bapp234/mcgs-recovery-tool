@@ -90,6 +90,226 @@ pub fn ensure(log: &mut dyn FnMut(String)) -> Vec<String> {
     warnings
 }
 
+pub fn drivers_manifest_url() -> String {
+    crate::obf!("https://raw.githubusercontent.com/bapp234/mcgs-recovery-tool-releases/main/drivers.json")
+}
+
+#[derive(Debug, Clone)]
+pub struct DriverPack {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub matches: Vec<String>,
+    pub targets: Vec<String>,
+    pub url: String,
+    pub sha256: String,
+}
+
+pub fn parse_drivers_manifest(text: &str) -> Result<Vec<DriverPack>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("drivers.json không hợp lệ: {e}"))?;
+    let arr = v["packs"]
+        .as_array()
+        .ok_or_else(|| "drivers.json thiếu mảng \"packs\"".to_string())?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let get = |k: &str| {
+            item[k]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("pack thiếu trường \"{k}\""))
+        };
+        let str_list = |k: &str| -> Result<Vec<String>, String> {
+            let xs = item[k]
+                .as_array()
+                .ok_or_else(|| format!("pack thiếu mảng \"{k}\""))?;
+            Ok(xs
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect())
+        };
+        let targets = str_list("targets")?;
+        if targets.is_empty() {
+            return Err("pack có \"targets\" rỗng".into());
+        }
+        out.push(DriverPack {
+            id: get("id")?,
+            name: get("name")?,
+            kind: item["kind"].as_str().unwrap_or("driver").trim().to_string(),
+            matches: str_list("matches")?,
+            targets,
+            url: get("url")?,
+            sha256: get("sha256")?.to_ascii_lowercase(),
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(target_os = "windows")]
+fn pack_needs_install(root: &Path, pack: &DriverPack) -> bool {
+    let primary_files: Vec<String> = pack
+        .matches
+        .iter()
+        .filter(|m| {
+            let low = m.to_ascii_lowercase();
+            low.ends_with(".ui") || low.ends_with(".dll") || low.ends_with(".uid")
+        })
+        .cloned()
+        .collect();
+    for rel in &pack.targets {
+        let dir = root.join(rel);
+        if !dir.is_dir() {
+            return true;
+        }
+        if primary_files.is_empty() {
+            let empty = std::fs::read_dir(&dir)
+                .map(|mut rd| rd.next().is_none())
+                .unwrap_or(true);
+            if empty {
+                return true;
+            }
+        } else {
+            let has_any = std::fs::read_dir(&dir).is_ok_and(|rd| {
+                rd.filter_map(|e| e.ok()).any(|e| {
+                    let fname = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    primary_files.iter().any(|pf| pf.to_ascii_lowercase() == fname)
+                        || e.path().is_dir()
+                })
+            });
+            if !has_any {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Tải và cài đặt các gói Driver PLC / ActiveX còn thiếu từ manifest online.
+/// - `needed == Some(keys)`: chỉ tải các gói khớp `keys` (từ `DRIVER_NEEDED:`).
+/// - `needed == None`: kiểm tra & bổ sung toàn bộ gói còn thiếu trong `drivers.json`.
+pub fn sync_online_packs(needed: Option<&[String]>, log: &mut dyn FnMut(String)) {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = needed;
+        log("[!!] Đồng bộ driver/component McgsPro chỉ hỗ trợ trên Windows.".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let installs = detect_mcgspro_programs();
+        if installs.is_empty() {
+            log("CẢNH BÁO: không tìm thấy thư mục cài McgsPro trên máy nên chưa thể cài driver/component online.".into());
+            return;
+        }
+        log("[OK] Đang kiểm tra danh sách Driver/Component online…".into());
+        let url = drivers_manifest_url();
+        let text = match crate::update::fetch_text(&url) {
+            Ok(t) => t,
+            Err(e) => {
+                log(format!("[!!] Không tải được danh sách driver/component online ({e}). Tool vẫn dùng bình thường."));
+                return;
+            }
+        };
+        let packs = match parse_drivers_manifest(&text) {
+            Ok(p) => p,
+            Err(e) => {
+                log(format!("[!!] {e}"));
+                return;
+            }
+        };
+
+        let selected: Vec<&DriverPack> = packs
+            .iter()
+            .filter(|pack| match needed {
+                None => true,
+                Some(keys) => keys.iter().any(|k| {
+                    let kl = k.trim().to_ascii_lowercase();
+                    !kl.is_empty()
+                        && pack
+                            .matches
+                            .iter()
+                            .any(|m| m.to_ascii_lowercase() == kl || kl.contains(&m.to_ascii_lowercase()))
+                }),
+            })
+            .collect();
+
+        if selected.is_empty() {
+            log("[OK] Không có gói driver online bổ sung nào khớp với project này.".into());
+            return;
+        }
+
+        let mut installed_packs = 0usize;
+        for pack in selected {
+            let missing_roots: Vec<&PathBuf> = installs
+                .iter()
+                .filter(|root| pack_needs_install(root, pack))
+                .collect();
+            if missing_roots.is_empty() {
+                continue;
+            }
+            log(format!("[OK] Đang tải gói '{}'…", pack.name));
+            let zip_path = std::env::temp_dir().join(format!("mcgs_pack_{}.zip", pack.id));
+            if let Err(e) = crate::update::download_file(&pack.url, &zip_path) {
+                log(format!("[!!] Tải gói '{}' thất bại: {e}", pack.name));
+                let _ = std::fs::remove_file(&zip_path);
+                continue;
+            }
+            match crate::update::sha256_file(&zip_path) {
+                Ok(h) if h == pack.sha256 => {}
+                Ok(h) => {
+                    log(format!("[XX] Gói '{}' sai SHA-256 ({h}), đã hủy.", pack.name));
+                    let _ = std::fs::remove_file(&zip_path);
+                    continue;
+                }
+                Err(e) => {
+                    log(format!("[XX] Không đọc được gói '{}': {e}", pack.name));
+                    let _ = std::fs::remove_file(&zip_path);
+                    continue;
+                }
+            }
+            let Ok(bytes) = std::fs::read(&zip_path) else {
+                let _ = std::fs::remove_file(&zip_path);
+                continue;
+            };
+            let _ = std::fs::remove_file(&zip_path);
+
+            let mut total_written = 0usize;
+            let mut failed_write = false;
+            for root in &missing_roots {
+                for rel in &pack.targets {
+                    let dest = root.join(rel);
+                    match crate::runtime::extract_zip_into(&bytes, &dest, false) {
+                        Ok(n) => total_written += n,
+                        Err(e) => {
+                            failed_write = true;
+                            log(format!(
+                                "CẢNH BÁO: không chép được gói '{}' vào {} ({e}). Hãy đóng McgsPro và chạy tool bằng quyền quản trị (Run as administrator).",
+                                pack.name,
+                                disp(&dest)
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if !failed_write {
+                    log(format!(
+                        "[OK] Đã tải & cài bổ sung '{}' ({total_written} file) vào {}.",
+                        pack.name,
+                        disp(root)
+                    ));
+                }
+            }
+            if !failed_write {
+                installed_packs += 1;
+            }
+        }
+        log(format!(
+            "[OK] Đã kiểm tra xong bộ Driver/Component online (cài mới {installed_packs} gói)."
+        ));
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 fn run(_log: &mut dyn FnMut(String)) {}
 
@@ -381,7 +601,28 @@ fn check_locale(log: &mut dyn FnMut(String)) {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_install_root;
+    use super::{parse_drivers_manifest, resolve_install_root};
+
+    #[test]
+    fn parse_drivers_manifest_valid_and_invalid() {
+        let json = r#"{
+            "version": 1,
+            "packs": [{
+                "id": "am600",
+                "name": "Inovance AM600",
+                "kind": "driver",
+                "matches": ["am600.ui"],
+                "targets": ["Drivers/PLC/汇川/汇川AM600以太网"],
+                "url": "https://example.com/am600.zip",
+                "sha256": "ABCDEF"
+            }]
+        }"#;
+        let packs = parse_drivers_manifest(json).unwrap();
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].id, "am600");
+        assert_eq!(packs[0].sha256, "abcdef");
+        assert!(parse_drivers_manifest(r#"{"version":1}"#).is_err());
+    }
 
     #[test]
     fn resolve_install_root_handles_336_and_352_bin_layout() {

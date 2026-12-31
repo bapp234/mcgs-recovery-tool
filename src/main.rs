@@ -305,7 +305,30 @@ fn recover_one(input:&str,out_root:&Path,reserved:&mut Vec<PathBuf>,tx:&Sender<S
         input.into(),
         out.join("recovered.mcp").to_string_lossy().into_owned(),
         out.join("bao-cao-khoi-phuc.md").to_string_lossy().into_owned()]);
-    let code=run_core(&core_args,tx);
+    let (ctx, crx) = channel::<String>();
+    let fwd_tx = tx.clone();
+    let collector = std::thread::spawn(move || {
+        let mut needed: Vec<String> = Vec::new();
+        for line in crx {
+            if let Some(rest) = line.strip_prefix("DRIVER_NEEDED:") {
+                for part in rest.trim().split('|').take(2) {
+                    let s = part.trim().to_string();
+                    if !s.is_empty() && !needed.contains(&s) {
+                        needed.push(s);
+                    }
+                }
+            } else {
+                let _ = fwd_tx.send(line);
+            }
+        }
+        needed
+    });
+    let code=run_core(&core_args,&ctx);
+    drop(ctx);
+    let needed = collector.join().unwrap_or_default();
+    if code == 0 && !needed.is_empty() {
+        activex::sync_online_packs(Some(&needed), &mut |l| { let _ = tx.send(l); });
+    }
     if code==0 && !env_warnings.is_empty() {
         // Ghi cảnh báo môi trường (component/locale) vào cuối báo cáo.
         let report=out.join("bao-cao-khoi-phuc.md");
@@ -340,6 +363,11 @@ fn cli(args: &[String]) -> i32 {
     let code = match args[0].as_str() {
         "scan" if args.len() == 2 => run_core(&["scan".into(), args[1].clone()], &tx),
         "check-components" => { activex::ensure(&mut |l|{let _=tx.send(l);}); 0 }
+        "sync-drivers" => {
+            activex::ensure(&mut |l| { let _ = tx.send(l); });
+            activex::sync_online_packs(None, &mut |l| { let _ = tx.send(l); });
+            0
+        }
         "machine-id" => { println!("{}",license::machine_id()); 0 }
         "license-status" => { let st=license::load_state(); println!("machine={} full={} demo_used={} demo_remaining={}",st.machine_id,st.full,st.demo_used,st.demo_remaining()); 0 }
         "activate" if args.len()==2 => match license::activate(&args[1]) {
@@ -646,6 +674,7 @@ enum Modal {
     Locale,
     Activate,
     Update,
+    Drivers,
     Alert,
 }
 
@@ -724,6 +753,8 @@ enum GuiMsg {
     ItemDone(usize, ResultBlock),
     UpdateLine(String),
     UpdateDone,
+    DriverLine(String),
+    DriverDone,
 }
 
 enum AuthMsg {
@@ -1157,6 +1188,27 @@ impl App {
         });
     }
 
+    fn spawn_driver_sync(&mut self) {
+        if self.running || self.update_checking {
+            self.modal = Modal::Drivers;
+            return;
+        }
+        self.update_status = "Đang kiểm tra & tải Driver/Plugin online…".into();
+        self.update_checking = true;
+        self.modal = Modal::Drivers;
+        let (tx, rx) = channel::<GuiMsg>();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            activex::ensure(&mut |l| {
+                let _ = tx.send(GuiMsg::DriverLine(l));
+            });
+            activex::sync_online_packs(None, &mut |l| {
+                let _ = tx.send(GuiMsg::DriverLine(l));
+            });
+            let _ = tx.send(GuiMsg::DriverDone);
+        });
+    }
+
     fn spawn_update(&mut self) {
         if self.running || self.update_checking {
             self.modal = Modal::Update;
@@ -1274,6 +1326,21 @@ impl App {
                     }
                 }
                 GuiMsg::UpdateDone => {
+                    self.update_checking = false;
+                }
+                GuiMsg::DriverLine(line) => {
+                    self.push_log(line.clone());
+                    let clean = line
+                        .trim_start_matches("[OK]")
+                        .trim_start_matches("[!!]")
+                        .trim_start_matches("[XX]")
+                        .trim()
+                        .to_string();
+                    if !clean.is_empty() {
+                        self.update_status = clean;
+                    }
+                }
+                GuiMsg::DriverDone => {
                     self.update_checking = false;
                 }
             }
@@ -1629,6 +1696,16 @@ impl App {
                     if ui.add_enabled(!self.running, upd_btn).clicked() {
                         self.menu = Menu::None;
                         self.spawn_update();
+                    }
+
+                    let drv_selected = self.modal == Modal::Drivers;
+                    let drv_btn = egui::Button::new(txt("Driver/Plugin(D)", 12.5, if self.running { th.muted } else { th.text }))
+                        .fill(if drv_selected { th.hover_bg } else { Color32::TRANSPARENT })
+                        .stroke(if drv_selected { Stroke::new(1.0_f32, th.accent) } else { Stroke::NONE })
+                        .rounding(Rounding::same(2.0));
+                    if ui.add_enabled(!self.running, drv_btn).clicked() {
+                        self.menu = Menu::None;
+                        self.spawn_driver_sync();
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2318,6 +2395,7 @@ impl App {
             Modal::Locale => "Chưa đúng locale".to_string(),
             Modal::Activate => "Kích hoạt bản quyền".to_string(),
             Modal::Update => "Kiểm tra cập nhật".to_string(),
+            Modal::Drivers => "Bổ sung Driver / Plugin online".to_string(),
             Modal::Alert => self.alert_title.clone(),
             Modal::None => String::new(),
         };
@@ -2511,7 +2589,7 @@ impl App {
                             }
                         }
                     }
-                    Modal::Update => {
+                    Modal::Update | Modal::Drivers => {
                         ui.add_space(6.0);
                         if self.update_checking {
                             ui.add(egui::Spinner::new().size(24.0).color(th.accent));

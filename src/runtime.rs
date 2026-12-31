@@ -117,6 +117,13 @@ fn runtime_in(dir: &Path) -> Option<Runtime> {
 /// Giải nén ZIP tối giản (store + deflate, đọc central directory nên
 /// chịu được data descriptor của .NET Compress-Archive/ZipArchive).
 fn extract_zip(bytes: &[u8], dest: &Path) -> std::io::Result<()> {
+    extract_zip_into(bytes, dest, true).map(|_| ())
+}
+
+/// Giải nén ZIP vào `dest`. Khi `overwrite == false`, bỏ qua file đã tồn tại.
+/// Trả về số file được ghi mới.
+pub fn extract_zip_into(bytes: &[u8], dest: &Path, overwrite: bool) -> std::io::Result<usize> {
+    let mut written = 0usize;
     fn u16le(b: &[u8], o: usize) -> std::io::Result<u16> {
         b.get(o..o + 2)
             .map(|s| u16::from_le_bytes([s[0], s[1]]))
@@ -178,6 +185,9 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> std::io::Result<()> {
             .get(data_start..data_start + comp_size)
             .ok_or_else(|| err("zip truncated"))?;
         let out_path = dest.join(&name);
+        if !overwrite && out_path.exists() {
+            continue;
+        }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -190,6 +200,7 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> std::io::Result<()> {
             m => return Err(err(&format!("zip method {m} không hỗ trợ"))),
         }
         std::fs::write(&out_path, &data)?;
+        written += 1;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -202,7 +213,7 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> std::io::Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(written)
 }
 
 /// Giải nén (lần đầu) và trả runtime portable. None nếu bản build

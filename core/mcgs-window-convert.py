@@ -63,8 +63,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "mcgs-parts"))
+from mcgs_script import parse_function_index
 from part_5008 import rebuild_5008
 from part_5025_502a import rebuild_5025, rebuild_502a
+from part_5030_503c import rebuild_5030, rebuild_503c
 from part_button import rebuild_button, rebuild_5028
 from part_plugin_misc import convert_misc
 from part_shape_group import (convert_shape, denormalize_rect,
@@ -623,7 +625,17 @@ def load_context(objects_dir, replace_plugins=False):
             except Exception:
                 variables = []
             break
+    functions = None
+    if objects_dir:
+        for p in sorted(Path(objects_dir).glob("*Script_FunctionIndex.bin")):
+            if ".raw." not in p.name:
+                try:
+                    functions = parse_function_index(p.read_bytes())
+                except Exception:
+                    functions = None
+                break
     ctx = {"fonts": fonts, "variables": variables,
+           "functions": functions,
            "pictures": load_pictures(objects_dir),
            "replace_plugins": replace_plugins}
     if replace_plugins and objects_dir:
@@ -647,8 +659,9 @@ def convert_control(kind, code, payload, fonts=None, ctx=None, stats=None):
     variables = ctx.get("variables") or []
     try:
         if kind == 0x5008:
-            return rebuild_5008(payload, {"fonts": fonts, "variables": variables})
-        if kind in (0x5002, 0x5004):
+            return rebuild_5008(payload, {"fonts": fonts, "variables": variables,
+                                          "functions": ctx.get("functions")})
+        if kind in (0x5002, 0x5004, 0x5005):
             return convert_shape(kind, code, payload, variables)
         if kind == 0x5025:
             return rebuild_5025(payload, fonts, variables or None)
@@ -658,6 +671,10 @@ def convert_control(kind, code, payload, fonts=None, ctx=None, stats=None):
             return rebuild_button(payload, fonts, ctx.get("pictures"))
         if kind == 0x5028:
             return rebuild_5028(payload, fonts, variables or None)
+        if kind == 0x5030:
+            return rebuild_5030(payload, ctx)
+        if kind == 0x503c:
+            return rebuild_503c(payload, ctx)
         if kind in (0x5009, 0x5033, 0x503d):
             return convert_misc(kind, payload, fonts,
                                 allow_animation_loss=True,

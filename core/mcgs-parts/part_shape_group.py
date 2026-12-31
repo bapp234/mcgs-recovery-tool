@@ -143,10 +143,11 @@ window record count stays the runtime (flat) count.
 """
 import struct
 
-SHAPE_KINDS = (0x5002, 0x5004)
+SHAPE_KINDS = (0x5002, 0x5004, 0x5005)
 GROUP_KIND = 0x503A
 ANIM_CLASSES = {0x3001: "CAniBlink", 0x3002: "CAniBrush",
-                0x3003: "CAniClick", 0x3008: "CAniPen"}
+                0x3003: "CAniClick", 0x3008: "CAniPen",
+                0x300B: "CAniVisible"}
 GROUP_PEN_BRUSH = bytes.fromhex(
     "010006000000010000000100000000000000010000000000c0c0c00000000000")
 EXPR_HEADER = struct.pack("<5I", 3, 0, 1, 3, 0)
@@ -306,12 +307,19 @@ def parse_runtime_shape(kind, code, payload):
         pos += expr_len
         cls = ANIM_CLASSES[anim_type]
         if cls in ("CAniBrush", "CAniPen"):
-            rest = content[pos:pos + 24]
-            pos += 24
+            n1 = struct.unpack_from("<I", content, pos)[0]
+            n2 = struct.unpack_from("<I", content, pos + 4 + 4 * n1)[0]
+            rest_len = 8 + 4 * n1 + 4 * n2
+            rest = content[pos:pos + rest_len]
+            pos += rest_len
             animations.append(dict(cls=cls, compiled=compiled, rest=rest))
         elif cls == "CAniBlink":
             rest = content[pos:pos + 20]
             pos += 20
+            animations.append(dict(cls=cls, compiled=compiled, rest=rest))
+        elif cls == "CAniVisible":
+            rest = content[pos:pos + 4]
+            pos += 4
             animations.append(dict(cls=cls, compiled=compiled, rest=rest))
         else:  # CAniClick
             n = struct.unpack_from("<I", content, pos)[0]
@@ -337,12 +345,19 @@ def parse_runtime_shape(kind, code, payload):
             animations.append(dict(cls=cls, compiled=compiled, texts=texts,
                                    array2=array2, array3=array3,
                                    click_tail=click_tail))
+    corner_radii = b""
+    if kind == 0x5005:
+        corner_radii = content[pos:pos + 8]
+        if len(corner_radii) != 8:
+            raise ValueError("0x5005 missing 8-byte corner radii")
+        pos += 8
     if pos != len(content):
         raise ValueError(f"shape content parsed to {pos}, len {len(content)}")
     return dict(kind=kind, style=version_style >> 8, word=payload[3],
                 rect=struct.unpack_from("<4i", rect_pen_brush, 0),
                 rect_pen_brush=rect_pen_brush, tail=tail, name=name,
-                metadata=content[:12], animations=animations)
+                metadata=content[:12], animations=animations,
+                corner_radii=corner_radii)
 
 
 def _editor_animation(anim, var_names):
@@ -352,13 +367,13 @@ def _editor_animation(anim, var_names):
     out += editor_text(decompile_expression(anim["compiled"], var_names))
     if cls in ("CAniBrush", "CAniPen"):
         rest = anim["rest"]
-        a, b = struct.unpack_from("<2I", rest, 0)
-        c = struct.unpack_from("<I", rest, 12)[0]
-        if a > 0xFFFF or c > 0xFFFF:
-            raise ValueError("brush/pen word does not fit editor u16")
-        out += struct.pack("<HI", a, b) + rest[8:12]
-        out += struct.pack("<H", c) + rest[16:24]
-    elif cls == "CAniBlink":
+        n1 = struct.unpack_from("<I", rest, 0)[0]
+        n2 = struct.unpack_from("<I", rest, 4 + 4 * n1)[0]
+        if n1 > 0xFFFF or n2 > 0xFFFF:
+            raise ValueError("brush/pen count does not fit editor u16")
+        out += struct.pack("<H", n1) + rest[4:4 + 4 * n1]
+        out += struct.pack("<H", n2) + rest[8 + 4 * n1:8 + 4 * n1 + 4 * n2]
+    elif cls in ("CAniBlink", "CAniVisible"):
         out += anim["rest"]
     else:  # CAniClick
         out += struct.pack("<H", len(anim["texts"]))
@@ -405,6 +420,7 @@ def convert_shape(kind, code, payload, var_names, group_rect=None):
         out += _editor_animation(anim, var_names)
     out += shape["tail"] + editor_text(shape["name"])
     out += struct.pack("<H", 12) + b"\x00\x00" + shape["metadata"][:10]
+    out += shape["corner_radii"]
     return out
 
 
@@ -425,10 +441,16 @@ def parse_editor_shape(payload):
         pos += name_len + 4  # class name + version float
         expr, pos = parse_editor_text(payload, pos)
         if cls in ("CAniBrush", "CAniPen"):
-            rest, pos = payload[pos:pos + 20], pos + 20
+            n1 = struct.unpack_from("<H", payload, pos)[0]
+            n2 = struct.unpack_from("<H", payload, pos + 2 + 4 * n1)[0]
+            rlen = 4 + 4 * n1 + 4 * n2
+            rest, pos = payload[pos:pos + rlen], pos + rlen
             animations.append(dict(cls=cls, expr=expr, rest=rest))
         elif cls == "CAniBlink":
             rest, pos = payload[pos:pos + 20], pos + 20
+            animations.append(dict(cls=cls, expr=expr, rest=rest))
+        elif cls == "CAniVisible":
+            rest, pos = payload[pos:pos + 4], pos + 4
             animations.append(dict(cls=cls, expr=expr, rest=rest))
         elif cls == "CAniClick":
             n = struct.unpack_from("<H", payload, pos)[0]

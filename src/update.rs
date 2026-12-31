@@ -66,7 +66,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-fn fetch_text(url: &str) -> Result<String, String> {
+pub(crate) fn fetch_text(url: &str) -> Result<String, String> {
     // Ưu tiên curl.exe (có sẵn trên Windows 10/11, nhanh ~0.3s thay vì 5-8s mở PowerShell).
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let mut cmd = Command::new(curl_bin);
@@ -104,7 +104,7 @@ fn fetch_text(url: &str) -> Result<String, String> {
     Err("không chạy được curl".into())
 }
 
-fn download_file(url: &str, dest: &PathBuf) -> Result<(), String> {
+pub(crate) fn download_file(url: &str, dest: &PathBuf) -> Result<(), String> {
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let mut cmd = Command::new(curl_bin);
     if let Ok(out) = crate::no_window(&mut cmd)
@@ -144,7 +144,7 @@ fn download_file(url: &str, dest: &PathBuf) -> Result<(), String> {
     Err("không chạy được curl".into())
 }
 
-fn sha256_file(path: &PathBuf) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &PathBuf) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("không đọc được file tải về: {e}"))?;
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }

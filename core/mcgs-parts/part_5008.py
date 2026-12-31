@@ -148,7 +148,7 @@ FUNCTION_NAMES = {
     13: "!GetCurrentUser", 14: "!SilentLogOff", 15: "!SaveData",
     16: "!SaveSingleDataInit", 17: "!FlushDataInitValueToDisk",
 }
-ANIM_CLASSES = {2: "CAniBrush", 7: "CAniOutput", 6: "CAniInput"}
+ANIM_CLASSES = {2: "CAniBrush", 7: "CAniOutput", 6: "CAniInput", 11: "CAniVisible"}
 
 
 def _editor_text(value):
@@ -325,6 +325,7 @@ def rebuild_5008(runtime_payload, ctx=None):
     """
     fonts = _ctx_get(ctx, "fonts")
     variables = _ctx_get(ctx, "variables")
+    functions = _ctx_get(ctx, "functions")
     c = _Cursor(runtime_payload)
     version_flags = c.u32()
     style = c.u32()
@@ -335,31 +336,18 @@ def rebuild_5008(runtime_payload, ctx=None):
     metadata = c.take(16)
     anim_count = struct.unpack_from("<I", metadata, 12)[0]
 
-    # Event variant (CEventDispatch, e.g. a Click handler switching the
-    # language): metadata[8:10] is 01 00 and the last metadata word is
-    # not an animation count.  The event section replaces the animation
-    # sections, the editor metadata carries the dispatch entry, and the
-    # empty label1 field is omitted on both sides.
+    # Event variant (CEventDispatch, e.g. Click / MouseUp):
+    # metadata[8:10] is the event count (> 0) and metadata[12:16] is the
+    # first event's flag (e.g. 0x11a).  Trailing animations (anim_count u32)
+    # and label1 follow the event section.
     event_metadata = None
-    if metadata[8:10] == b"\x01\x00" and anim_count > 10:
-        event_name = c.text()
-        c.take(12)  # zeros + ff ff ff ff
-        compiled_len = c.u32()
-        c.take(4)  # zero word before the compiled script
-        compiled = c.take(compiled_len)
-        c.take(12)  # zero padding after the compiled script
-        argument = c.text()
-        script = _decode_event_script(compiled)
-        entry = (b"\xff\xff\x00\x00" + struct.pack("<H", 14)
-                 + b"CEventDispatch" + struct.pack("<I", compiled_len)
-                 + b"\x00\x00" + compiled + b"\x00\x00" + struct.pack("<I", anim_count)
-                 + _editor_text(event_name) + b"\x00" * 4
-                 + _editor_text("") + b"\xff\xff\xff\xff"
-                 + _editor_text(script) + b"\x00" * 12
-                 + _editor_text(argument))
-        event_metadata = struct.pack(
-            "<HH", len(entry) - len(_editor_text(argument)) + 2, 1) + entry
-        anim_count = 0
+    ev_cnt = struct.unpack_from("<H", metadata, 8)[0]
+    if ev_cnt > 0:
+        from part_5030_503c import parse_rt_event_dispatches
+        event_metadata = parse_rt_event_dispatches(
+            c, ev_cnt, anim_count, variables, functions
+        )
+        anim_count = c.u32()
 
     animations = []
     for _ in range(anim_count):
@@ -370,17 +358,42 @@ def rebuild_5008(runtime_payload, ctx=None):
         c.u8()     # class version byte
         compiled = c.take(c.u32())
         if class_code == 2:        # CAniBrush
-            props = c.take(24)
-            expr = _decode_expression(compiled, variables) or ""
-            fields = props[:8] + props[10:14] + props[16:24]
+            n1 = c.u32()
+            thresholds = c.take(4 * n1)
+            n2 = c.u32()
+            colors = c.take(4 * n2)
+            expr = _decode_expression(compiled, variables)
+            if expr is None:
+                try:
+                    from mcgs_script import decompile_expression
+                    expr = decompile_expression(compiled, variables, functions)
+                except Exception:
+                    expr = ""
+            fields = struct.pack("<H", n1) + thresholds + struct.pack("<H", n2) + colors
             entry = _editor_text(expr) + fields
         elif class_code == 7:      # CAniOutput
             off_text = c.text()
             on_text = c.text()
             fields = c.take(16)
-            expr = _decode_expression(compiled, variables) or ""
+            expr = _decode_expression(compiled, variables)
+            if expr is None:
+                try:
+                    from mcgs_script import decompile_expression
+                    expr = decompile_expression(compiled, variables, functions)
+                except Exception:
+                    expr = ""
             entry = (_editor_text(expr) + _editor_text(off_text)
                      + _editor_text(on_text) + fields)
+        elif class_code == 11:     # CAniVisible
+            fields = c.take(4)
+            expr = _decode_expression(compiled, variables)
+            if expr is None:
+                try:
+                    from mcgs_script import decompile_expression
+                    expr = decompile_expression(compiled, variables, functions)
+                except Exception:
+                    expr = ""
+            entry = _editor_text(expr) + fields
         else:                      # CAniInput
             props = c.take(40)
             var_id = struct.unpack_from("<i", props, 28)[0]
@@ -394,7 +407,7 @@ def rebuild_5008(runtime_payload, ctx=None):
             + class_name.encode("ascii")
             + struct.pack("<f", class_version) + entry)
 
-    label1 = None if event_metadata is not None else c.text()
+    label1 = c.text()
     colour = c.take(4)
     alignment = c.u8()
     c.take(2)
@@ -432,7 +445,7 @@ def rebuild_5008(runtime_payload, ctx=None):
         out += event_metadata
     else:
         out += struct.pack("<H", 12) + b"\x00\x00" + metadata[:10]
-        out += _editor_text(label1)
+    out += _editor_text(label1)
     out += props_head
     out += _editor_text(label2)
     out += props_tail[:16] + b"\x00\x00"

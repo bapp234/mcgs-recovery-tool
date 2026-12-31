@@ -404,13 +404,23 @@ def _summarize_dev_header(runtime):
         return None
 
 
+def _emit_driver_needed(driver, driver_path, seen):
+    ui = driver_path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    key = (ui, driver)
+    if key not in seen:
+        seen.add(key)
+        print(f"DRIVER_NEEDED: {ui}|{driver}|{driver_path}")
+
+
 def convert_device(runtime, objdata):
+    needed_seen = set()
     try:
-        return _convert_device_exact(runtime, objdata)
+        return _convert_device_exact(runtime, objdata, needed_seen)
     except (ValueError, IndexError, KeyError, struct.error, UnicodeError) as exc:
         info = _summarize_dev_header(runtime)
         if info:
             parent_name, driver, driver_path, ch = info
+            _emit_driver_needed(driver, driver_path, needed_seen)
             print(
                 f"CẢNH BÁO: driver thiết bị '{driver}' ({parent_name}, {ch} kênh, "
                 f"{driver_path}) chưa hỗ trợ dịch ngược tự động ({exc}) — tạm để "
@@ -425,11 +435,12 @@ def convert_device(runtime, objdata):
         return bytes(DOC_HEADER + b"\x00\x00")
 
 
-def _convert_cdevdll(c, names, mfc, is_child):
+def _convert_cdevdll(c, names, mfc, is_child, needed_seen):
     name = c.text()
     driver = c.text()
     flag_a = c.u32()
     driver_path = c.text()
+    _emit_driver_needed(driver, driver_path, needed_seen)
     poll_ms = c.u32()
     enabled = c.u8()
     special_var, special_kind, ch_count = struct.unpack("<iII", c.take(12))
@@ -465,7 +476,9 @@ def _convert_cdevdll(c, names, mfc, is_child):
     return bytes(out)
 
 
-def _convert_device_exact(runtime, objdata):
+def _convert_device_exact(runtime, objdata, needed_seen=None):
+    if needed_seen is None:
+        needed_seen = set()
     names = objdata_names(objdata)
     c = Cursor(runtime)
     if c.u8() != 2:
@@ -495,14 +508,14 @@ def _convert_device_exact(runtime, objdata):
                 child_type = c.u32()
                 if child_type != 0x1E:
                     raise ValueError(f"unsupported child device type {child_type:#x} at {c.pos - 4}")
-                out += _convert_cdevdll(c, names, mfc, is_child=True)
+                out += _convert_cdevdll(c, names, mfc, is_child=True, needed_seen=needed_seen)
             out += b"\x00" * 6
             ip1, ip2 = c.text(), c.text()
             fixed = c.take(12)
             tail_zero = c.u32()
             out += etext(ip1) + etext(ip2) + fixed + struct.pack("<I", tail_zero)
         elif dev_type == 0x29:             # Standalone CDevDll
-            out += _convert_cdevdll(c, names, mfc, is_child=False)
+            out += _convert_cdevdll(c, names, mfc, is_child=False, needed_seen=needed_seen)
         else:
             raise ValueError(f"unsupported top-level device type {dev_type:#x} at {c.pos - 4}")
 
