@@ -146,6 +146,9 @@ def extract_objects(pair_dir, out_dir):
         base = f"{e['index']:02d}-{safe_name(e['name'])}"
         (out_dir / f"{base}.raw.bin").write_bytes(segment)
         (out_dir / f"{base}.bin").write_bytes(data)
+    lan_ini = Path(pair_dir) / "lan_setup.ini"
+    if lan_ini.is_file():
+        shutil.copy2(lan_ini, out_dir / "lan_setup.ini")
     return entries
 
 

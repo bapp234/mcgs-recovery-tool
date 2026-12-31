@@ -67,6 +67,16 @@ import struct
 import sys
 from pathlib import Path
 
+_PARTS_DIR = str(Path(__file__).resolve().parent)
+if _PARTS_DIR not in sys.path:
+    sys.path.insert(0, _PARTS_DIR)
+
+from mcgs_script import (
+    DecompileError,
+    decompile_expression as _script_decompile_expression,
+)
+from part_5030_503c import parse_rt_event_dispatches
+
 VERSION_FLOAT = {0x5009: 1.0, 0x5033: 323.1, 0x503d: 1.0}
 
 DEFAULT_FONTS = {
@@ -77,6 +87,8 @@ DEFAULT_FONTS = {
     19: (bytes.fromhex("efffffff000000000000000000000000900100000000000003020112"), "Times New Roman"),
 }
 FACE_LOCALIZED = {"Microsoft YaHei": "微软雅黑", "SimSun": "宋体",
+                  "NSimSun": "新宋体", "SimHei": "黑体",
+                  "KaiTi": "楷体", "FangSong": "仿宋",
                   "Microsoft JhengHei": "微軟正黑體"}
 
 # name -> (link_style, category folder under ActiveX\外挂版本构件)
@@ -84,12 +96,20 @@ PLUGIN_REGISTRY = {
     "AlarmTableView": (256, "报警浏览动画构件"),
     "AlarmScrollBar": (0, "报警条动画构件"),
     "DrawRecipe": (256, "配方构件"),
+    "DrawButtonKeycode": (256, "键盘按钮动画构件"),
+    "DrawGif": (0, "GIF"),
+    "XYPicture": (0, "XY曲线"),
+    "DrawQRcode": (0, "二维码"),
 }
 
 PLUGIN_MAX_VERSION = {
     "AlarmScrollBar": "3.31",
     "AlarmTableView": "3.32",
     "DrawRecipe": "3.32",
+    "DrawButtonKeycode": "3.34",
+    "DrawGif": "3.31",
+    "XYPicture": "3.31",
+    "DrawQRcode": "3.32",
 }
 PLUGIN_MAX_CORE_DOUBLE = 3.316184
 
@@ -235,7 +255,7 @@ def parse_common_runtime(payload):
 
 
 def envelope(kind, style, rect_pen_brush, base, name, meta16,
-             animations=None, tail=None):
+             animations=None, tail=None, event_metadata=None):
     """Editor common envelope + 12-byte metadata block.
 
     style is (style1, style2); style1 & 0x100 means the editor carries
@@ -255,7 +275,10 @@ def envelope(kind, style, rect_pen_brush, base, name, meta16,
     else:
         out += struct.pack("<H", 0) + b"\x00\x00" + base
     out += editor_text(name)
-    out += write_count(12) + b"\x00\x00" + meta16[:10]
+    if event_metadata is not None:
+        out += event_metadata
+    else:
+        out += write_count(12) + b"\x00\x00" + meta16[:10]
     return out
 
 
@@ -431,57 +454,21 @@ _SYSTEM_VARIABLES = {
 }
 
 
-def _decompile_expression(compiled, var_names):
-    """Compiled animation expression -> editor source text.
-
-    Same bytecode as shape animations (part_shape_group): 0x25 push
-    variable id, 0x11 push integer, 0x74 OR jump, 0x65 '=', 0x48 'OR'.
-    Unknown tokens raise instead of guessing."""
+def _decompile_expression(compiled, var_names, functions=None, window_names=None):
+    """Compiled animation expression -> editor source text."""
     if not compiled:
         return ""
     if var_names is None:
         raise AnimatedBitmap("animation expression needs DATACENTRE var names")
-    if not compiled.startswith(_EXPR_HEADER) \
-            or not compiled.endswith(_EXPR_TRAILER):
-        raise AnimatedBitmap(f"bad expression framing {compiled[:20].hex()}")
-    body = compiled[len(_EXPR_HEADER):-len(_EXPR_TRAILER)]
-    stack, pos = [], 0
-    while pos < len(body):
-        token = body[pos]
-        pos += 1
-        if token == 0x25:
-            var_id = struct.unpack_from("<i", body, pos)[0]
-            pos += 4
-            if var_id < 0:
-                # System variables (same ids as part_5008/shape).
-                name = _SYSTEM_VARIABLES.get(var_id)
-                if name is None:
-                    raise AnimatedBitmap(
-                        f"system variable id {var_id} unknown")
-                stack.append(name)
-            elif var_id >= len(var_names):
-                raise AnimatedBitmap(f"variable id {var_id} not in table")
-            else:
-                stack.append(var_names[var_id])
-        elif token == 0x11:
-            stack.append(str(struct.unpack_from("<i", body, pos)[0]))
-            pos += 4
-        elif token == 0x74:
-            pos += 4
-        elif token == 0x65:
-            rhs, lhs = stack.pop(), stack.pop()
-            stack.append(f"{lhs}={rhs}")
-        elif token == 0x48:
-            rhs, lhs = stack.pop(), stack.pop()
-            stack.append(f"{lhs} OR {rhs}")
-        else:
-            raise AnimatedBitmap(f"unknown expression token {token:#x}")
-    if len(stack) != 1:
-        raise AnimatedBitmap(f"expression stack depth {len(stack)}")
-    return stack[0]
+    try:
+        return _script_decompile_expression(
+            compiled, var_names, functions, window_names)
+    except DecompileError as exc:
+        raise AnimatedBitmap(str(exc)) from exc
 
 
-def _bitmap_animations(payload, pos, count, var_names):
+def _bitmap_animations(payload, pos, count, var_names,
+                       functions=None, window_names=None):
     """Parse ``count`` animation records at ``pos``; return
     (editor entries, pos just past the last record)."""
     entries = []
@@ -489,6 +476,34 @@ def _bitmap_animations(payload, pos, count, var_names):
         if pos + 9 > len(payload):
             raise AnimatedBitmap("animation record overruns payload")
         anim_type = struct.unpack_from("<I", payload, pos)[0]
+        if anim_type == 0x3003:
+            if payload[pos + 4] != 0x0A:
+                raise AnimatedBitmap(
+                    f"CAniClick expr marker {payload[pos + 4]:#x} != 0x0a")
+            expr_len = struct.unpack_from("<I", payload, pos + 5)[0]
+            compiled = payload[pos + 9:pos + 9 + expr_len]
+            if len(compiled) != expr_len:
+                raise AnimatedBitmap("CAniClick compiled expression overruns payload")
+            c = Cursor(payload, pos + 9 + expr_len)
+            n1 = c.u32()
+            texts = [c.text() for _ in range(n1)]
+            n2 = c.u32()
+            ids = [c.u32() for _ in range(n2)]
+            n3 = c.u32()
+            modes = [c.u32() for _ in range(n3)]
+            tail8 = c.take(8)
+            expr = _decompile_expression(
+                compiled, var_names, functions, window_names)
+            entries.append(
+                b"\xff\xff\x00\x00" + struct.pack("<H", 9) + b"CAniClick"
+                + struct.pack("<f", 1.0) + editor_text(expr)
+                + write_count(n1) + b"".join(editor_text(s) for s in texts)
+                + write_count(n2) + b"".join(struct.pack("<I", v) for v in ids)
+                + write_count(n3) + b"".join(struct.pack("<I", v) for v in modes)
+                + tail8
+            )
+            pos = c.pos
+            continue
         if anim_type not in BITMAP_ANIM_CLASSES:
             raise AnimatedBitmap(f"unknown animation type {anim_type:#x}")
         cls, rest_len = BITMAP_ANIM_CLASSES[anim_type]
@@ -502,7 +517,8 @@ def _bitmap_animations(payload, pos, count, var_names):
         rest = payload[pos + 9 + expr_len:pos + 9 + expr_len + rest_len]
         if len(rest) != rest_len:
             raise AnimatedBitmap("animation rest overruns payload")
-        expr = _decompile_expression(compiled, var_names)
+        expr = _decompile_expression(
+            compiled, var_names, functions, window_names)
         entries.append(b"\xff\xff\x00\x00" + struct.pack("<H", len(cls))
                        + cls.encode("ascii") + struct.pack("<f", 1.0)
                        + editor_text(expr) + rest)
@@ -511,7 +527,7 @@ def _bitmap_animations(payload, pos, count, var_names):
 
 
 def convert_bitmap(payload, fonts=None, allow_animation_loss=False,
-                   var_names=None):
+                   var_names=None, functions=None, window_names=None):
     rect_pen_brush, base, name, c = parse_common_runtime(payload)
     meta16 = c.take(16)
     style_word = struct.unpack_from("<I", payload, 4)[0]
@@ -521,55 +537,76 @@ def convert_bitmap(payload, fonts=None, allow_animation_loss=False,
         style = (0, 1)
     else:
         raise UnsupportedMisc(f"0x5009 runtime style word {style_word:#x} unknown")
-    rest = payload[c.pos:]
+    ev_cnt = struct.unpack_from("<H", meta16, 8)[0]
     image = None
     animations = None
-    if len(rest) >= 4:
-        img_len = struct.unpack_from("<I", rest, 0)[0]
-        if img_len == len(rest) - 4:
-            image = rest[4:]
-    if image is None:
-        # Animation records precede the image; meta word3 is their count.
-        count = struct.unpack_from("<I", meta16, 12)[0]
-        try:
-            if not 0 < count < 64:
-                raise AnimatedBitmap(f"animation count {count} implausible")
-            animations, pos = _bitmap_animations(payload, c.pos, count,
-                                                 var_names)
-            img_len = struct.unpack_from("<I", payload, pos)[0]
-            if img_len != len(payload) - pos - 4:
-                raise AnimatedBitmap("image length prefix mismatch after "
-                                     "animation records")
-            image = payload[pos + 4:]
-        except AnimatedBitmap as exc:
-            if not allow_animation_loss:
-                raise AnimatedBitmap(
-                    f"0x5009 {name}: cannot rebuild animation ({exc}); "
-                    f"plain bitmap would lose it") from exc
-            animations = None
-            for sig in (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM"):
-                at = rest.find(sig)
-                if at >= 4 and struct.unpack_from("<I", rest, at - 4)[0] == len(rest) - at:
-                    image = rest[at:]
-                    break
-            if image is None:
-                raise UnsupportedMisc(f"0x5009 {name}: image not found in payload")
+    event_metadata = None
+    if ev_cnt > 0:
+        ev_flag0 = struct.unpack_from("<I", meta16, 12)[0]
+        event_metadata = parse_rt_event_dispatches(
+            c, ev_cnt, ev_flag0, var_names, functions, window_names,
+            meta8=meta16[:8])
+        anim_cnt = c.u32()
+        if anim_cnt > 0:
+            animations, pos = _bitmap_animations(
+                payload, c.pos, anim_cnt, var_names, functions, window_names)
+            c.pos = pos
+        img_len = c.u32()
+        if img_len != len(payload) - c.pos:
+            raise AnimatedBitmap(
+                f"0x5009 {name}: image length {img_len} != remaining {len(payload) - c.pos}")
+        image = c.take(img_len)
+    else:
+        rest = payload[c.pos:]
+        if len(rest) >= 4:
+            img_len = struct.unpack_from("<I", rest, 0)[0]
+            if img_len == len(rest) - 4:
+                image = rest[4:]
+        if image is None:
+            # Animation records precede the image; meta word3 is their count.
+            count = struct.unpack_from("<I", meta16, 12)[0]
+            try:
+                if not 0 < count < 64:
+                    raise AnimatedBitmap(f"animation count {count} implausible")
+                animations, pos = _bitmap_animations(
+                    payload, c.pos, count, var_names, functions, window_names)
+                img_len = struct.unpack_from("<I", payload, pos)[0]
+                if img_len != len(payload) - pos - 4:
+                    raise AnimatedBitmap("image length prefix mismatch after "
+                                         "animation records")
+                image = payload[pos + 4:]
+            except AnimatedBitmap as exc:
+                if not allow_animation_loss:
+                    raise AnimatedBitmap(
+                        f"0x5009 {name}: cannot rebuild animation ({exc}); "
+                        f"plain bitmap would lose it") from exc
+                animations = None
+                for sig in (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM"):
+                    at = rest.find(sig)
+                    if at >= 4 and struct.unpack_from("<I", rest, at - 4)[0] == len(rest) - at:
+                        image = rest[at:]
+                        break
+                if image is None:
+                    raise UnsupportedMisc(f"0x5009 {name}: image not found in payload")
     width, height = _image_dims(image)
     out = envelope(0x5009, style, rect_pen_brush, base, name, meta16,
-                   animations=animations, tail=payload[57:61])
+                   animations=animations, tail=payload[57:61],
+                   event_metadata=event_metadata)
     out += struct.pack("<4I", 2, width, height, len(image)) + image
     return out
 
 
 def convert_misc(kind, payload, fonts=None, registry=None,
-                 allow_animation_loss=False, var_names=None):
+                 allow_animation_loss=False, var_names=None,
+                 functions=None, window_names=None):
     if kind == 0x503d:
         return convert_plugin(payload, fonts, registry)
     if kind == 0x5033:
         return convert_data_table(payload, fonts)
     if kind == 0x5009:
         return convert_bitmap(payload, fonts, allow_animation_loss,
-                              var_names=var_names)
+                              var_names=var_names, functions=functions,
+                              window_names=window_names)
     raise UnsupportedMisc(f"kind {kind:#x} not handled by part_plugin_misc")
 
 

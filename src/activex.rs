@@ -148,6 +148,21 @@ pub fn parse_drivers_manifest(text: &str) -> Result<Vec<DriverPack>, String> {
 }
 
 #[cfg(target_os = "windows")]
+fn collect_lower_filenames(dir: &Path, out: &mut std::collections::HashSet<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_lower_filenames(&p, out);
+        } else if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            out.insert(name.to_ascii_lowercase());
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn pack_needs_install(root: &Path, pack: &DriverPack) -> bool {
     let primary_files: Vec<String> = pack
         .matches
@@ -156,7 +171,7 @@ fn pack_needs_install(root: &Path, pack: &DriverPack) -> bool {
             let low = m.to_ascii_lowercase();
             low.ends_with(".ui") || low.ends_with(".dll") || low.ends_with(".uid")
         })
-        .cloned()
+        .map(|m| m.to_ascii_lowercase())
         .collect();
     for rel in &pack.targets {
         let dir = root.join(rel);
@@ -171,14 +186,9 @@ fn pack_needs_install(root: &Path, pack: &DriverPack) -> bool {
                 return true;
             }
         } else {
-            let has_any = std::fs::read_dir(&dir).is_ok_and(|rd| {
-                rd.filter_map(|e| e.ok()).any(|e| {
-                    let fname = e.file_name().to_string_lossy().to_ascii_lowercase();
-                    primary_files.iter().any(|pf| pf.to_ascii_lowercase() == fname)
-                        || e.path().is_dir()
-                })
-            });
-            if !has_any {
+            let mut present = std::collections::HashSet::new();
+            collect_lower_filenames(&dir, &mut present);
+            if primary_files.iter().any(|pf| !present.contains(pf)) {
                 return true;
             }
         }

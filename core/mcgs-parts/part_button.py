@@ -79,16 +79,28 @@ FUNCTION_NAMES = {
 }
 
 
-def decompile_event_script(compiled):
+def decompile_event_script(compiled, variables=None, functions=None,
+                           window_names=None):
     """Event-dispatch compiled script -> source text, or "" if unknown.
 
-    Format (sample: button Click -> !ChangePassword(), label Click ->
-    !SetCurrentLanguageIndex(n)): 8-byte zero header, then stack tokens
-    0x11 + i32 (push integer) and 0x07 + u32 function id (call, args are
-    the pushed integers), then a trailer that carries no source text.
+    Prefers full script decompiler (which resolves per-project
+    Script_FunctionIndex ids and variables/windows), with a minimal
+    fallback for standalone callers.
     """
+    try:
+        from mcgs_script import decompile_script
+        return decompile_script(compiled, variables, functions, window_names)
+    except Exception:
+        pass
     if len(compiled) < 8 or compiled[:8] != b"\x00" * 8:
         return ""
+    if functions is None:
+        fn_names = FUNCTION_NAMES
+    elif isinstance(functions, dict):
+        fn_names = {k: (v["name"] if isinstance(v, dict) else v)
+                    for k, v in functions.items()}
+    else:
+        fn_names = {f["id"]: f["name"] for f in functions}
     stack = []
     pos = 8
     while pos < len(compiled):
@@ -100,7 +112,7 @@ def decompile_event_script(compiled):
         elif token == 0x07 and pos + 4 <= len(compiled):
             func_id = struct.unpack_from("<I", compiled, pos)[0]
             pos += 4
-            name = FUNCTION_NAMES.get(func_id)
+            name = fn_names.get(func_id)
             if name is None:
                 return ""
             stack = [name + "(" + ",".join(stack) + ")"]
@@ -120,6 +132,8 @@ DEFAULT_FONTS = {
     19: (bytes.fromhex("efffffff000000000000000000000000900100000000000003020112"), "Times New Roman"),
 }
 FACE_LOCALIZED = {"Microsoft YaHei": "微软雅黑", "SimSun": "宋体",
+                  "NSimSun": "新宋体", "SimHei": "黑体",
+                  "KaiTi": "楷体", "FangSong": "仿宋",
                   "Microsoft JhengHei": "微軟正黑體"}
 
 
@@ -295,18 +309,74 @@ def _vect_segment(pic, slot):
     return struct.pack("<4I", 16, w, h, bmp_size) + bmp
 
 
-def picture_segment(pic, slot):
+def _vect_segment_5039(pic, slot, fonts=None, variables=None,
+                       functions=None, window_names=None):
+    """McgsPro 3.5.x VE+0x5039 vector button skin -> VECT-in-BMP segment."""
+    if pic[:2] != b"VE" or len(pic) < 22:
+        raise ValueError("not VE 0x5039")
+    ck, cc = struct.unpack_from("<2I", pic, 14)
+    if ck != 0x5039:
+        raise ValueError(f"unexpected VE root kind {ck:#x}")
+    reclen = (cc + 15) // 2 if cc & 1 else ((cc & 0xFFFF) + 12) // 2
+    if 14 + reclen > len(pic):
+        raise ValueError("VE 0x5039 payload truncated")
+    cp = pic[22:14 + reclen]
+    x0, y0, x1, y1 = struct.unpack_from("<4i", cp, 9)
+    vw, vh = max(1, x1 - x0), max(1, y1 - y0)
+
+    from part_5008 import rebuild_5008
+    from part_plugin_misc import convert_bitmap
+    from part_shape_group import SHAPE_KINDS, convert_shape, convert_symbol_5039
+
+    def conv_child(k, c, p):
+        if k in SHAPE_KINDS:
+            return convert_shape(
+                k, c, p, variables, functions=functions, window_names=window_names)
+        if k == 0x5008:
+            return rebuild_5008(
+                p, {"fonts": fonts, "variables": variables or [],
+                    "functions": functions, "window_names": window_names})
+        if k == 0x5009:
+            return convert_bitmap(
+                p, fonts=fonts, allow_animation_loss=True, var_names=variables,
+                functions=functions, window_names=window_names)
+        if k == 0x5039:
+            return convert_symbol_5039(
+                p, variables, conv_child, functions=functions,
+                window_names=window_names)
+        raise ValueError(f"unsupported VE child {k:#x}")
+
+    ed_5039 = convert_symbol_5039(
+        cp, variables, conv_child, functions=functions, window_names=window_names)
+    archive = (struct.pack("<2I", vw, vh)
+               + b"\x01\x00\xff\xff\x00\x00"
+               + struct.pack("<H", 9) + b"CDrawCell"
+               + ed_5039)
+    vect = b"VECT" + struct.pack("<I", len(archive) - 8) + archive
+    w, h = VECT_THUMB[slot]
+    stride = ((w * 3 + 3) // 4) * 4
+    if len(vect) > stride * h:
+        h = -(-len(vect) // stride)
+    bmp_size = 54 + stride * h
+    bmp = (b"BM" + struct.pack("<IHHI", bmp_size, 0, 0, 54)
+           + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0,
+                         stride * h, 0, 0, 0, 0)
+           + vect + b"\x00" * (bmp_size - 54 - len(vect)))
+    return struct.pack("<4I", 16, w, h, bmp_size) + bmp
+
+
+def picture_segment(pic, slot, fonts=None, variables=None,
+                    functions=None, window_names=None):
     """Runtime picture blob -> editor picture segment (main/props slot)."""
     if not pic:
         return struct.pack("<3I", 3, 0, 0) if slot == "main" else b""
     if pic[:2] == b"VE":
-        if b"VS" not in pic:
-            # McgsPro 3.5.x vector primitives (no embedded SVG 'VS') cannot be
-            # packed as 3.3.6 SVG thumbnails; keep button/actions intact.
-            return struct.pack("<3I", 3, 0, 0) if slot == "main" else b""
         try:
-            return _vect_segment(pic, slot)
-        except ValueError:
+            if b"VS" in pic:
+                return _vect_segment(pic, slot)
+            return _vect_segment_5039(
+                pic, slot, fonts, variables, functions, window_names)
+        except Exception:
             return struct.pack("<3I", 3, 0, 0) if slot == "main" else b""
     w, h = _image_dims(pic)
     return struct.pack("<4I", 2, w, h, len(pic)) + pic
@@ -418,7 +488,8 @@ def classify_button(d, fonts=None):
     return causes or ["simple"]
 
 
-def _event_section(event, meta_word3=b"\x01\x01\x00\x00"):
+def _event_section(event, meta_word3=b"\x01\x01\x00\x00",
+                   variables=None, functions=None, window_names=None):
     if not event:
         return write_count(0)
     # Editor form (proven byte-for-byte on the sample button): count,
@@ -427,7 +498,8 @@ def _event_section(event, meta_word3=b"\x01\x01\x00\x00"):
     # empty text, -1 word, script source decompiled from the compiled
     # bytes, 00 00.  Unknown bytecode keeps an empty script text.
     compiled = event["compiled"]
-    script = decompile_event_script(compiled)
+    script = decompile_event_script(
+        compiled, variables, functions, window_names)
     return (write_count(1) + b"\xff\xff\x00\x00" + struct.pack("<H", 14)
             + b"CEventDispatch"
             + struct.pack("<I", len(compiled)) + b"\x00\x00" + compiled
@@ -437,21 +509,28 @@ def _event_section(event, meta_word3=b"\x01\x01\x00\x00"):
             + editor_text(script) + b"\x00\x00")
 
 
-def rebuild_button(payload, fonts=None, pictures=None):
+def rebuild_button(payload, fonts=None, pictures=None,
+                   variables=None, functions=None, window_names=None):
     d = parse_button_runtime(payload, pictures=pictures)
-    main_pic_seg = picture_segment(d["pic"], "main")
-    props_pic_seg = picture_segment(d["props_pic"], "props")
-    dropped_pic = ((bool(d["pic"]) and main_pic_seg == struct.pack("<3I", 3, 0, 0))
-                   or (bool(d["props_pic"]) and not props_pic_seg))
+    main_pic_seg = picture_segment(
+        d["pic"], "main", fonts, variables, functions, window_names)
+    props_pic_seg = picture_segment(
+        d["props_pic"], "props", fonts, variables, functions, window_names)
+    has_main_pic = (main_pic_seg != struct.pack("<3I", 3, 0, 0))
+    has_props_pic = bool(props_pic_seg)
     words = list(d["words"])
-    if not props_pic_seg:
+    if not has_main_pic:
         words[0] = 0
+        if d["words"][0] != 0:
+            words[1] = 12632256
+            words[8] = 1
+            words[9] = 1
+    if not has_props_pic:
         words[16] = 0
-    if dropped_pic:
-        words[1] = 12632256
-        words[6] = 12632256
-        words[8] = 1
-        words[10] = 1
+        if d["words"][16] != 0:
+            words[6] = 10526880
+            words[10] = 1
+            words[11] = 1
     props = struct.pack("<18I", *[w & 0xFFFFFFFF for w in words])
     props += editor_text(d["props_caption"])
     props += editor_font_map(d["props_font_pairs"], fonts)
@@ -464,7 +543,8 @@ def rebuild_button(payload, fonts=None, pictures=None):
     props += editor_text(d["press"]) + editor_text(d["preserved"])
     for raw in d["rest_arrays"]:
         props += byte_array(raw)
-    metadata = (_event_section(d["event"], d["meta16"][12:16])
+    metadata = (_event_section(d["event"], d["meta16"][12:16],
+                               variables, functions, window_names)
                 + d["meta16"][:8]
                 + byte_array(byte_array(props) + byte_array(b"")))
     out = _common_prefix(VERSION_FLOAT_5027, d["flag"], d["ext"], d["rpb"], d["base"])
@@ -581,7 +661,7 @@ def _5028_state_ed(state, rect, fonts):
     return out
 
 
-def _5028_tail_ed(tail, var_names=None):
+def _5028_tail_ed(tail, var_names=None, functions=None, window_names=None):
     """Runtime tail -> editor tail.
 
     Grammar (35/35 sample controls): two variable bindings
@@ -620,7 +700,8 @@ def _5028_tail_ed(tail, var_names=None):
             try:
                 from mcgs_script import decompile_expression
                 expr = decompile_expression(
-                    seg[36:36 + compiled_len], var_names)
+                    seg[36:36 + compiled_len], var_names,
+                    functions, window_names)
             except Exception:
                 expr = ""
     out = bytearray()
@@ -634,7 +715,8 @@ def _5028_tail_ed(tail, var_names=None):
     return bytes(out)
 
 
-def rebuild_5028(payload, fonts=None, var_names=None):
+def rebuild_5028(payload, fonts=None, var_names=None,
+                 functions=None, window_names=None):
     d = parse_5028_runtime(payload)
     rect = d["rpb"][:16]
     out = _common_prefix(VERSION_FLOAT_5028, d["flag"], d["ext"], d["rpb"], d["base"])
@@ -647,7 +729,7 @@ def rebuild_5028(payload, fonts=None, var_names=None):
     out += d["head"]
     for state in d["states"]:
         out += _5028_state_ed(state, rect, fonts)
-    out += _5028_tail_ed(d["tail"], var_names)
+    out += _5028_tail_ed(d["tail"], var_names, functions, window_names)
     return out
 
 

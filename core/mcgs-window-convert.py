@@ -63,14 +63,22 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "mcgs-parts"))
-from mcgs_script import parse_function_index
+from mcgs_script import load_window_names, parse_function_index
 from part_5008 import rebuild_5008
 from part_5025_502a import rebuild_5025, rebuild_502a
 from part_5030_503c import rebuild_5030, rebuild_503c
+from part_dashboard import (
+    rebuild_5029,
+    rebuild_502d,
+    rebuild_502e,
+    rebuild_5031,
+    rebuild_5032,
+)
 from part_button import rebuild_button, rebuild_5028
 from part_plugin_misc import convert_misc
-from part_shape_group import (convert_shape, denormalize_rect,
-                              flatten_editor_controls, load_var_names)
+from part_shape_group import (SHAPE_KINDS, convert_shape, convert_symbol_5039,
+                              denormalize_rect, flatten_editor_controls,
+                              load_var_names)
 
 DOC_PREFIX = (b"\x00\x00\x00\x00\xcd\xcc\xcc\xcc\xcc\x1c\xc8\x40"
               b"\xff\xfe\xff\x1f" + "MCGS-SET DOCUMENT;VERSION 01.00".encode("utf-16le"))
@@ -295,6 +303,8 @@ def load_fonts(objects_dir):
 
 
 FACE_LOCALIZED = {"Microsoft YaHei": "微软雅黑", "SimSun": "宋体",
+                  "NSimSun": "新宋体", "SimHei": "黑体",
+                  "KaiTi": "楷体", "FangSong": "仿宋",
                   "Microsoft JhengHei": "微軟正黑體"}
 
 
@@ -636,6 +646,7 @@ def load_context(objects_dir, replace_plugins=False):
                 break
     ctx = {"fonts": fonts, "variables": variables,
            "functions": functions,
+           "window_names": load_window_names(objects_dir) if objects_dir else {},
            "pictures": load_pictures(objects_dir),
            "replace_plugins": replace_plugins}
     if replace_plugins and objects_dir:
@@ -660,25 +671,50 @@ def convert_control(kind, code, payload, fonts=None, ctx=None, stats=None):
     try:
         if kind == 0x5008:
             return rebuild_5008(payload, {"fonts": fonts, "variables": variables,
-                                          "functions": ctx.get("functions")})
-        if kind in (0x5002, 0x5004, 0x5005):
-            return convert_shape(kind, code, payload, variables)
+                                          "functions": ctx.get("functions"),
+                                          "window_names": ctx.get("window_names")})
+        if kind in SHAPE_KINDS:
+            return convert_shape(kind, code, payload, variables,
+                                 functions=ctx.get("functions"),
+                                 window_names=ctx.get("window_names"))
+        if kind == 0x5039:
+            return convert_symbol_5039(
+                payload, variables,
+                lambda ck, cc, cp: convert_control(ck, cc, cp, fonts, ctx, stats),
+                functions=ctx.get("functions"),
+                window_names=ctx.get("window_names"))
         if kind == 0x5025:
-            return rebuild_5025(payload, fonts, variables or None)
+            return rebuild_5025(payload, fonts, variables or None,
+                                ctx.get("functions"), ctx.get("window_names"))
         if kind == 0x502a:
             return rebuild_502a(payload, fonts)
         if kind == 0x5027:
-            return rebuild_button(payload, fonts, ctx.get("pictures"))
+            return rebuild_button(payload, fonts, ctx.get("pictures"),
+                                  variables or None,
+                                  ctx.get("functions"), ctx.get("window_names"))
         if kind == 0x5028:
-            return rebuild_5028(payload, fonts, variables or None)
+            return rebuild_5028(payload, fonts, variables or None,
+                                ctx.get("functions"), ctx.get("window_names"))
+        if kind == 0x5029:
+            return rebuild_5029(payload, ctx)
+        if kind == 0x502d:
+            return rebuild_502d(payload, ctx)
+        if kind == 0x502e:
+            return rebuild_502e(payload, ctx)
         if kind == 0x5030:
             return rebuild_5030(payload, ctx)
+        if kind == 0x5031:
+            return rebuild_5031(payload, ctx)
+        if kind == 0x5032:
+            return rebuild_5032(payload, ctx)
         if kind == 0x503c:
             return rebuild_503c(payload, ctx)
         if kind in (0x5009, 0x5033, 0x503d):
             return convert_misc(kind, payload, fonts,
                                 allow_animation_loss=True,
-                                var_names=variables or None)
+                                var_names=variables or None,
+                                functions=ctx.get("functions"),
+                                window_names=ctx.get("window_names"))
         raise ValueError(f"unsupported control type={kind:#x}")
     except Exception as exc:
         if stats is not None:

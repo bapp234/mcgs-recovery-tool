@@ -130,6 +130,10 @@ DEFAULT_FACE = "Microsoft YaHei"
 FACE_LOCALIZED = {
     "Microsoft YaHei": "微软雅黑",
     "SimSun": "宋体",
+    "NSimSun": "新宋体",
+    "SimHei": "黑体",
+    "KaiTi": "楷体",
+    "FangSong": "仿宋",
     "Microsoft JhengHei": "微軟正黑體",
 }
 SYSTEM_VARIABLES = {
@@ -203,10 +207,20 @@ def _variable_name(var_id, variables):
     return None
 
 
-def _decode_expression(compiled, variables):
+def _function_names(functions):
+    if functions is None:
+        return FUNCTION_NAMES
+    if isinstance(functions, dict):
+        return {k: (v["name"] if isinstance(v, dict) else v)
+                for k, v in functions.items()}
+    return {f["id"]: f["name"] for f in functions}
+
+
+def _decode_expression(compiled, variables, functions=None):
     """Compiled expression blob -> source text, or None if not derivable."""
     if len(compiled) < 20:
         return None
+    fn_names = _function_names(functions)
     stack = []
     pos = 20
     while pos < len(compiled):
@@ -236,7 +250,7 @@ def _decode_expression(compiled, variables):
                 return None
             func_id, _unknown, argc = struct.unpack_from("<3I", compiled, pos)
             pos += 12
-            name = FUNCTION_NAMES.get(func_id)
+            name = fn_names.get(func_id)
             if name is None or argc > len(stack):
                 return None
             args = stack[len(stack) - argc:]
@@ -259,7 +273,7 @@ def _decode_expression(compiled, variables):
     return None
 
 
-def _decode_event_script(compiled):
+def _decode_event_script(compiled, functions=None):
     """CEventDispatch compiled script -> source text, or "" if unknown.
 
     8-byte zero header, then 0x11 + i32 integer pushes and a final
@@ -269,6 +283,7 @@ def _decode_event_script(compiled):
     """
     if len(compiled) < 8 or compiled[:8] != b"\x00" * 8:
         return ""
+    fn_names = _function_names(functions)
     stack = []
     pos = 8
     while pos < len(compiled):
@@ -279,7 +294,7 @@ def _decode_event_script(compiled):
             pos += 4
         elif token == 0x07 and pos + 4 <= len(compiled):
             func_id = struct.unpack_from("<I", compiled, pos)[0]
-            name = FUNCTION_NAMES.get(func_id)
+            name = fn_names.get(func_id)
             if name is None:
                 return ""
             return name + "(" + ",".join(stack) + ")"
@@ -326,6 +341,7 @@ def rebuild_5008(runtime_payload, ctx=None):
     fonts = _ctx_get(ctx, "fonts")
     variables = _ctx_get(ctx, "variables")
     functions = _ctx_get(ctx, "functions")
+    window_names = _ctx_get(ctx, "window_names")
     c = _Cursor(runtime_payload)
     version_flags = c.u32()
     style = c.u32()
@@ -345,7 +361,7 @@ def rebuild_5008(runtime_payload, ctx=None):
     if ev_cnt > 0:
         from part_5030_503c import parse_rt_event_dispatches
         event_metadata = parse_rt_event_dispatches(
-            c, ev_cnt, anim_count, variables, functions
+            c, ev_cnt, anim_count, variables, functions, window_names
         )
         anim_count = c.u32()
 
@@ -362,11 +378,12 @@ def rebuild_5008(runtime_payload, ctx=None):
             thresholds = c.take(4 * n1)
             n2 = c.u32()
             colors = c.take(4 * n2)
-            expr = _decode_expression(compiled, variables)
+            expr = _decode_expression(compiled, variables, functions)
             if expr is None:
                 try:
                     from mcgs_script import decompile_expression
-                    expr = decompile_expression(compiled, variables, functions)
+                    expr = decompile_expression(
+                        compiled, variables, functions, window_names)
                 except Exception:
                     expr = ""
             fields = struct.pack("<H", n1) + thresholds + struct.pack("<H", n2) + colors
@@ -375,22 +392,24 @@ def rebuild_5008(runtime_payload, ctx=None):
             off_text = c.text()
             on_text = c.text()
             fields = c.take(16)
-            expr = _decode_expression(compiled, variables)
+            expr = _decode_expression(compiled, variables, functions)
             if expr is None:
                 try:
                     from mcgs_script import decompile_expression
-                    expr = decompile_expression(compiled, variables, functions)
+                    expr = decompile_expression(
+                        compiled, variables, functions, window_names)
                 except Exception:
                     expr = ""
             entry = (_editor_text(expr) + _editor_text(off_text)
                      + _editor_text(on_text) + fields)
         elif class_code == 11:     # CAniVisible
             fields = c.take(4)
-            expr = _decode_expression(compiled, variables)
+            expr = _decode_expression(compiled, variables, functions)
             if expr is None:
                 try:
                     from mcgs_script import decompile_expression
-                    expr = decompile_expression(compiled, variables, functions)
+                    expr = decompile_expression(
+                        compiled, variables, functions, window_names)
                 except Exception:
                     expr = ""
             entry = _editor_text(expr) + fields

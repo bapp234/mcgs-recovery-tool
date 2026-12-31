@@ -318,12 +318,12 @@ def _try_parse_v20k_channel_table_blob(raw_blob, ch_count):
         return None
     if ch_count == 0:
         return ver, []
-    max_cc_off = min(len(payload) - 4, 200)
+    max_cc_off = min(len(payload) - 4, 512)
     for cc_off in range(6, max_cc_off, 4):
         if struct.unpack_from("<I", payload, cc_off)[0] != ch_count:
             continue
-        for prefix_bytes in (28, 32, 24, 20, 36, 40, 16, 44, 48):
-            for suffix_bytes in (0, 8, 4, 12, 16):
+        for prefix_bytes in (28, 32, 24, 20, 36, 40, 16, 44, 48, 12, 52, 56, 60, 64, 8):
+            for suffix_bytes in (0, 8, 4, 12, 16, 20, 24, 28, 32):
                 p = cc_off + 4
                 displays = []
                 ok = True
@@ -343,12 +343,14 @@ def _try_parse_v20k_channel_table_blob(raw_blob, ch_count):
                     if b"\x00" in sraw:
                         ok = False
                         break
-                    try:
-                        s = sraw.decode("gbk")
-                    except UnicodeDecodeError:
-                        ok = False
-                        break
-                    if not all(ch.isprintable() for ch in s):
+                    s = None
+                    for enc in ("gbk", "utf-8"):
+                        try:
+                            s = sraw.decode(enc)
+                            break
+                        except UnicodeDecodeError:
+                            pass
+                    if s is None or not all(ch.isprintable() for ch in s):
                         ok = False
                         break
                     displays.append(s)
@@ -514,6 +516,29 @@ def _convert_device_exact(runtime, objdata, needed_seen=None):
             fixed = c.take(12)
             tail_zero = c.u32()
             out += etext(ip1) + etext(ip2) + fixed + struct.pack("<I", tail_zero)
+        elif dev_type == 0x1C:             # CDevHalComm serial parent
+            parent_name = c.text()
+            parent_display = c.text()
+            parent_flag = c.u32()
+            child_count = c.u32()
+            out += mfc.write_class("CDevHalComm")
+            mfc.write_object()
+            out += etext(parent_name) + etext(parent_display)
+            out += struct.pack("<IIII", parent_flag, 0, 4, 0) + b"\x00\x00"
+            out += struct.pack("<H", child_count)
+            for _ in range(child_count):
+                child_type = c.u32()
+                if child_type != 0x1E:
+                    raise ValueError(f"unsupported child device type {child_type:#x} at {c.pos - 4}")
+                out += _convert_cdevdll(c, names, mfc, is_child=True, needed_seen=needed_seen)
+            rt0, rt1, rt2, rt3, rt4 = struct.unpack("<5I", c.take(20))
+            out += b"\x00" * 10
+            out += struct.pack(
+                "<16I",
+                512, rt0, rt1, rt2, rt3, rt4,
+                0, 0, 1, 0, 0, 0, 0, 3, 60, 0,
+            )
+            out += etext("") + struct.pack("<i", -1)
         elif dev_type == 0x29:             # Standalone CDevDll
             out += _convert_cdevdll(c, names, mfc, is_child=False, needed_seen=needed_seen)
         else:
@@ -606,13 +631,17 @@ def convert_control(runtime):
             if value and all(ch.isprintable() for ch in value):
                 texts.append(value)
                 if value == "!SysWindow()":
-                    raw_tail = runtime[off + 4 + n:off + 4 + n + 44]
-                    tail = raw_tail[:4] + raw_tail[6:]
+                    clen = struct.unpack_from("<I", runtime, off + 4 + n)[0]
+                    if clen == 0:
+                        tail = b"\x00\x00"
+                    elif clen >= 6 and off + 4 + n + 4 + clen <= menu_end:
+                        raw_tail = runtime[off + 4 + n:off + 4 + n + 4 + clen]
+                        tail = raw_tail[:4] + raw_tail[6:]
                 off += 4 + n
                 continue
         off += 1
     expected = ["A", "A", "A", "!SysWindow()", "A", "A", "退出运行环境"]
-    if texts != expected or tail is None or len(tail) != 42:
+    if texts != expected or tail is None:
         raise ValueError(f"customised control menu not supported: {texts!r}")
 
     out = bytearray(_CTRL_PREFIX[:310] + tail + _CTRL_PREFIX[312:])

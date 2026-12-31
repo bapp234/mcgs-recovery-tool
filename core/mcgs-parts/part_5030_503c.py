@@ -7,6 +7,33 @@ import struct
 from mcgs_script import decompile_expression, decompile_script
 from part_5008 import _font_entry
 
+_COMBO_ICON_0 = bytes.fromhex(
+    "10000000090000000900000032010000424d3201000000000000360000002800"
+    "000009000000090000000100180000000000fc00000000000000000000000000"
+    "00000000000056454354c9000000c3000000270000000100ffff000009004344"
+    "72617743656c6ccd8c9e4300000000000000000300000082000000c30000009b"
+    "000000010006000000010000000100000000000000010000000000c0c0c00000"
+    "000000000000000080fffeff000c0000000df0adba0df0adba00000100000004"
+    "5000005a000000803f0000000000000000000000000000000010270000102700"
+    "0001000600000001000000010000006b6b6b000100000000006b6b6b00000000"
+    "00000000000480fffeff03a763f64e36000c0000000df0adba0df0adba000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000".replace("0df0adba", "00000000")
+)
+_COMBO_ICON_1 = bytes.fromhex(
+    "10000000090000000900000032010000424d3201000000000000360000002800"
+    "000009000000090000000100180000000000fc00000000000000000000000000"
+    "00000000000056454354cb0000009c000000680000000100ffff000009004344"
+    "72617743656c6ccd8c9e43000000000000000014010000e30000008a01000014"
+    "010000010006000000010000000100000000000000010000000000c0c0c00000"
+    "000000000000000080fffeff000c000000000000000000000000000100000004"
+    "5000005c000000803f00000000000000004000000060000000d0260000b02600"
+    "00000006000000010000000100000000000000010000000000ffffff00000000"
+    "00000000000480fffeff04a763f64e330033000c000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000"
+)
+
 SYSTEM_VARIABLES = {
     -1: "$Year", -2: "$Month", -3: "$Day", -4: "$Hour",
     -5: "$Minute", -6: "$Second", -13: "$username",
@@ -86,7 +113,9 @@ def _font_map_full(fpairs, fonts):
     return out
 
 
-def parse_rt_event_dispatches(c, ev_cnt, first_ev_flag, variables=None, functions=None):
+def parse_rt_event_dispatches(c, ev_cnt, first_ev_flag, variables=None,
+                               functions=None, window_names=None,
+                               meta8=None):
     """Parse ev_cnt runtime CEventDispatch blocks -> editor event_metadata bytes."""
     body = bytearray(struct.pack("<H", ev_cnt))
     for i in range(ev_cnt):
@@ -106,7 +135,7 @@ def parse_rt_event_dispatches(c, ev_cnt, first_ev_flag, variables=None, function
         n3 = c.u32()
         flags_arr = [c.u32() for _ in range(n3)]
         try:
-            script = decompile_script(raw_comp, variables, functions)
+            script = decompile_script(raw_comp, variables, functions, window_names)
         except Exception:
             script = ""
         if i == 0:
@@ -122,7 +151,10 @@ def parse_rt_event_dispatches(c, ev_cnt, first_ev_flag, variables=None, function
         body += editor_text(script)
         if i < ev_cnt - 1:
             body += b"\x00\x00"
-    body += b"\x00" * 12
+    if meta8 is not None and len(meta8) == 8:
+        body += b"\x00\x00" + meta8 + b"\x00\x00"
+    else:
+        body += b"\x00" * 12
     if len(body) < 0xFFFF:
         return struct.pack("<H", len(body)) + bytes(body)
     return b"\xff\xff" + struct.pack("<I", len(body)) + bytes(body)
@@ -133,6 +165,7 @@ def rebuild_503c(payload, ctx=None):
     fonts = _ctx_get(ctx, "fonts")
     variables = _ctx_get(ctx, "variables")
     functions = _ctx_get(ctx, "functions")
+    window_names = _ctx_get(ctx, "window_names")
     c = _Cursor(payload)
     ver = c.u32()
     if ver != 10:
@@ -147,7 +180,8 @@ def rebuild_503c(payload, ctx=None):
     ev_flag0 = struct.unpack_from("<I", meta16, 12)[0]
     event_meta = None
     if ev_cnt > 0:
-        event_meta = parse_rt_event_dispatches(c, ev_cnt, ev_flag0, variables, functions)
+        event_meta = parse_rt_event_dispatches(
+            c, ev_cnt, ev_flag0, variables, functions, window_names)
         anim_cnt = c.u32()
     else:
         anim_cnt = ev_flag0
@@ -201,11 +235,11 @@ def rebuild_503c(payload, ctx=None):
     out += editor_text(s_var1) + struct.pack("<iI", var1_id, var1_type)
     out += editor_text(s_var2) + struct.pack("<iI", var2_id, var2_type)
     out += colors12 + b"\x00" + _font_map_full(fpairs, fonts) + mid11
-    out += struct.pack("<I", 0x80) + editor_text("图Gr10")
-    out += struct.pack("<I", 0x80) + editor_text("图Gr11")
+    out += _COMBO_ICON_0
+    out += _COMBO_ICON_1
     out += struct.pack("<I", mode_flag) + editor_text(list_var_name)
     out += struct.pack("<iI", list_var_id, list_var_type)
-    out += editor_text("") + editor_text("") + b"\x00" * 7 + struct.pack("<I", max_rows)
+    out += editor_text("") + editor_text("") + b"\x00" * 6 + struct.pack("<I", max_rows)
     return bytes(out)
 
 
@@ -214,6 +248,7 @@ def rebuild_5030(payload, ctx=None):
     fonts = _ctx_get(ctx, "fonts")
     variables = _ctx_get(ctx, "variables")
     functions = _ctx_get(ctx, "functions")
+    window_names = _ctx_get(ctx, "window_names")
     c = _Cursor(payload)
     ver = c.u32()
     if ver != 11:
@@ -258,7 +293,7 @@ def rebuild_5030(payload, ctx=None):
             comp = c.take(clen)
             if not txt and clen > 0:
                 try:
-                    txt = decompile_expression(comp, variables, functions)
+                    txt = decompile_expression(comp, variables, functions, window_names)
                 except Exception:
                     pass
             tail88 = c.take(88)

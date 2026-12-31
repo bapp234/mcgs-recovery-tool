@@ -156,6 +156,8 @@ except Exception:  # standalone fallback, same wire formats
         return write_count(len(raw)) + raw
 
     FACE_LOCALIZED = {"Microsoft YaHei": "微软雅黑", "SimSun": "宋体",
+                      "NSimSun": "新宋体", "SimHei": "黑体",
+                      "KaiTi": "楷体", "FangSong": "仿宋",
                       "Microsoft JhengHei": "微軟正黑體"}
     DEFAULT_FONTS = {16: (bytes.fromhex(
         "f2ffffff000000000000000000000000900100000000008603020122"),
@@ -283,7 +285,8 @@ def _5025_embedded_editor(rest):
     return out
 
 
-def rebuild_5025(payload, fonts=None, var_names=None):
+def rebuild_5025(payload, fonts=None, var_names=None,
+                 functions=None, window_names=None):
     """Runtime 0x5025 payload -> editor payload (byte-exact on sample)."""
     fonts = fonts or DEFAULT_FONTS
     f = parse_5025(payload)
@@ -292,7 +295,8 @@ def rebuild_5025(payload, fonts=None, var_names=None):
     if f.get("compiled_expr") and var_names:
         try:
             from mcgs_script import decompile_expression
-            expr = decompile_expression(f["compiled_expr"], var_names)
+            expr = decompile_expression(
+                f["compiled_expr"], var_names, functions, window_names)
         except Exception:
             expr = ""
     unit_block = (b"".join(struct.pack("<I", w) for w in f["unit_words"])

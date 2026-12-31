@@ -359,10 +359,16 @@ _BINARY_OPS = {}
 for _base, _op in ((0x4C, "+"), (0x50, "-"), (0x54, "*"), (0x58, "/")):
     for _delta in range(3):
         _BINARY_OPS[_base + _delta] = _op
+_BINARY_OPS[0x53] = "*"
+_BINARY_OPS[0x57] = "/"
 for _base, _op in ((0x5D, "<"), (0x61, ">"), (0x65, "="),
                    (0x69, "<="), (0x6D, ">="), (0x71, "<>")):
     for _delta in range(3):
         _BINARY_OPS[_base + _delta] = _op
+_LOCAL_TYPES = {
+    2: "INTEGER", 3: "DOUBLE", 4: "STRING",
+    6: "INTEGER", 7: "DOUBLE", 8: "STRING",
+}
 _PRECEDENCE = {"OR": 1, "AND": 2, "<": 4, ">": 4, "=": 4, "<=": 4,
                ">=": 4, "<>": 4, "+": 5, "-": 5, "*": 6, "/": 6}
 
@@ -421,8 +427,10 @@ class _Decompiler:
             pos += 1
             if op in (0x00, 0x01, 0x47, 0x48, 0x4A, 0x76) or op in _BINARY_OPS:
                 operands = ()
-            elif op in (0x02, 0x03, 0x74, 0x75, 0x0A, 0x11,
-                        0x25, 0x26, 0x27, 0x3D, 0x3E, 0x3F, 0x2C, 0x2D):
+            elif op in (0x02, 0x03, 0x04, 0x74, 0x75, 0x0A, 0x11,
+                        0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+                        0x25, 0x26, 0x27, 0x3D, 0x3E, 0x3F,
+                        0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31):
                 if pos + 4 > len(data):
                     raise DecompileError(f"truncated operand at {start}")
                 operands = (struct.unpack_from("<i", data, pos)[0],)
@@ -512,7 +520,56 @@ class _Decompiler:
                 rendered.append(_render(arg))
         return ("atom", f"{func['name']}({','.join(rendered)})")
 
-    def parse_block(self, instrs, index, end_offset, depth):
+    def _eval_expr_tokens(self, sub_instrs):
+        """Evaluate a slice of expression tokens (used for WHILE condition)."""
+        stack, pending = [], []
+        for offset, op, operands, _nxt in sub_instrs:
+            if op in (0x25, 0x26, 0x27, 0x0A):
+                stack.append(("atom", self.var_name(operands[0])))
+            elif op in (0x14, 0x15, 0x16):
+                stack.append(("atom", f"_L{operands[0]}"))
+            elif op in (0x17, 0x18, 0x19):
+                if not stack:
+                    raise DecompileError(f"local array index on empty stack at {offset}")
+                idx_expr = stack.pop()
+                stack.append(("atom", f"_L{operands[0]}[{_render(idx_expr)}]"))
+            elif op == 0x11:
+                stack.append(("atom", str(operands[0])))
+            elif op == 0x12:
+                stack.append(("atom", repr(operands[0])))
+            elif op == 0x13:
+                stack.append(("str", operands[0]))
+            elif op in (0x47, 0x4A):
+                if not stack:
+                    raise DecompileError(f"conversion on empty stack at {offset}")
+            elif op in _BINARY_OPS:
+                if len(stack) < 2:
+                    raise DecompileError(f"binary op on short stack at {offset}")
+                right, left = stack.pop(), stack.pop()
+                stack.append(("bin", _BINARY_OPS[op], left, right))
+            elif op == 0x76:
+                if not stack:
+                    raise DecompileError(f"NOT on empty stack at {offset}")
+                stack.append(("not", stack.pop()))
+            elif op in (0x74, 0x75):
+                if not stack:
+                    raise DecompileError(f"logical jump on empty stack at {offset}")
+                pending.append("OR" if op == 0x74 else "AND")
+            elif op == 0x48:
+                if not pending or len(stack) < 2:
+                    raise DecompileError(f"logical combine mismatch at {offset}")
+                right, left = stack.pop(), stack.pop()
+                stack.append(("bin", pending.pop(), left, right))
+            elif op == 0x07:
+                stack.append(self.function_call(operands, stack))
+            else:
+                raise DecompileError(
+                    f"opcode {op:#04x} not valid in WHILE condition at {offset}")
+        if len(stack) != 1 or pending:
+            raise DecompileError("WHILE condition stack depth mismatch")
+        return _render(stack[0])
+
+    def parse_block(self, instrs, index, end_offset, depth, loop_exit=None):
         """Statements in [index, end_offset) -> (lines, next_index)."""
         lines = []
         indent = "\t" * depth
@@ -526,6 +583,13 @@ class _Decompiler:
                 index += 1
                 if op in (0x25, 0x26, 0x27, 0x0A):
                     stack.append(("atom", self.var_name(operands[0])))
+                elif op in (0x14, 0x15, 0x16):
+                    stack.append(("atom", f"_L{operands[0]}"))
+                elif op in (0x17, 0x18, 0x19):
+                    if not stack:
+                        raise DecompileError(f"local array index on empty stack at {offset}")
+                    idx_expr = stack.pop()
+                    stack.append(("atom", f"_L{operands[0]}[{_render(idx_expr)}]"))
                 elif op == 0x11:
                     stack.append(("atom", str(operands[0])))
                 elif op == 0x12:
@@ -573,11 +637,62 @@ class _Decompiler:
                     lines.append(
                         f"{indent}{self.var_name(operands[0])}={_render(stack.pop())}")
                     break
+                elif op in (0x2C, 0x2D, 0x2E):
+                    if len(stack) != 1 or pending:
+                        raise DecompileError(f"local assign stack depth at {offset}")
+                    lines.append(
+                        f"{indent}_L{operands[0]}={_render(stack.pop())}")
+                    break
+                elif op in (0x2F, 0x30, 0x31):
+                    if len(stack) != 2 or pending:
+                        raise DecompileError(f"local array assign stack depth at {offset}")
+                    idx_expr = stack.pop()
+                    val_expr = stack.pop()
+                    lines.append(
+                        f"{indent}_L{operands[0]}[{_render(idx_expr)}]={_render(val_expr)}")
+                    break
                 elif op == 0x00:    # discard call result
                     if len(stack) != 1 or pending:
                         raise DecompileError(f"pop stack depth at {offset}")
                     lines.append(indent + _render(stack.pop()))
                     break
+                elif op == 0x02:
+                    if stack or pending:
+                        raise DecompileError(f"jump 0x02 on non-empty stack at {offset}")
+                    target = nxt + operands[0]
+                    if loop_exit is not None and target == loop_exit:
+                        lines.append(f"{indent}BREAK")
+                        break
+                    if target > nxt and target < end_offset:
+                        cond_start_idx = None
+                        for k in range(index, len(instrs)):
+                            if instrs[k][0] == target:
+                                cond_start_idx = k
+                                break
+                        if cond_start_idx is None:
+                            raise DecompileError(f"WHILE condition target {target} not found at {offset}")
+                        cond_end_idx = None
+                        for j in range(cond_start_idx, len(instrs)):
+                            if instrs[j][3] > end_offset:
+                                break
+                            if instrs[j][1] == 0x04 and instrs[j][3] + instrs[j][2][0] == nxt:
+                                cond_end_idx = j
+                                break
+                        if cond_end_idx is None:
+                            raise DecompileError(f"unmatched jump 0x02 at {offset} -> {target}")
+                        loop_end = instrs[cond_end_idx][3]
+                        cond_str = self._eval_expr_tokens(instrs[cond_start_idx:cond_end_idx])
+                        lines.append(f"{indent}WHILE {cond_str}")
+                        body, body_end_idx = self.parse_block(
+                            instrs, index, target, depth + 1, loop_exit=loop_end)
+                        if body_end_idx != cond_start_idx:
+                            raise DecompileError(
+                                f"WHILE body ended at {body_end_idx} != {cond_start_idx}")
+                        lines.extend(body)
+                        lines.append(f"{indent}ENDWHILE")
+                        index = cond_end_idx + 1
+                        break
+                    raise DecompileError(f"unhandled jump 0x02 at {offset} -> {target}")
                 elif op == 0x03:    # IF condition jump-if-false
                     if len(stack) != 1 or pending:
                         raise DecompileError(f"IF condition stack depth at {offset}")
@@ -587,6 +702,7 @@ class _Decompiler:
                         raise DecompileError(f"IF jump target {then_end} at {offset}")
                     # An unconditional jump ending exactly at then_end is
                     # the ELSE separator; its target ends the else block.
+                    # Ignore BREAK jumps targeting loop_exit!
                     else_end = None
                     probe = index
                     while probe < len(instrs) and instrs[probe][3] < then_end:
@@ -594,7 +710,7 @@ class _Decompiler:
                     if (probe < len(instrs) and instrs[probe][3] == then_end
                             and instrs[probe][1] == 0x02):
                         target = instrs[probe][3] + instrs[probe][2][0]
-                        if target > then_end:
+                        if target > then_end and target != loop_exit and target <= end_offset:
                             else_end = target
                             then_content_end = instrs[probe][0]
                         else:
@@ -605,13 +721,13 @@ class _Decompiler:
                         raise DecompileError(f"ELSE jump target {else_end} at {offset}")
                     lines.append(f"{indent}IF {condition} THEN")
                     body, index = self.parse_block(
-                        instrs, index, then_content_end, depth + 1)
+                        instrs, index, then_content_end, depth + 1, loop_exit=loop_exit)
                     lines.extend(body)
                     if else_end is not None:
                         index += 1      # skip the ELSE jump itself
                         lines.append(f"{indent}ELSE")
                         body, index = self.parse_block(
-                            instrs, index, else_end, depth + 1)
+                            instrs, index, else_end, depth + 1, loop_exit=loop_exit)
                         lines.extend(body)
                     lines.append(f"{indent}ENDIF")
                     break
@@ -624,11 +740,28 @@ class _Decompiler:
 def decompile_script(compiled: bytes, var_names=None, functions=None,
                      window_names=None) -> str:
     """Compiled script blob -> source text.  Raises DecompileError."""
-    if len(compiled) >= 13 and compiled[:12] == b"\x00" * 12:
-        header, trailing = 12, 0
-    elif len(compiled) >= 13 and compiled[:8] == b"\x00" * 8:
+    decl_lines = []
+    if (len(compiled) >= 13 and compiled[:8] == b"\x00" * 8
+            and compiled[-5:] == b"\x01\x00\x00\x00\x00"):
         # CEventDispatch event script form.
         header, trailing = 8, 4
+    elif len(compiled) >= 13 and compiled[:8] == b"\x00" * 8 and compiled[-1] == 0x01:
+        local_cnt = struct.unpack_from("<I", compiled, 8)[0]
+        if local_cnt == 0:
+            header, trailing = 12, 0
+        elif 0 < local_cnt < 1024 and 12 + 8 * local_cnt < len(compiled):
+            for i in range(local_cnt):
+                ltype, ldim = struct.unpack_from("<2I", compiled, 12 + i * 8)
+                tname = _LOCAL_TYPES.get(ltype)
+                if tname is None:
+                    raise DecompileError(f"unknown local type {ltype} at index {i}")
+                if ltype in (6, 7, 8) or ldim > 0:
+                    decl_lines.append(f"DIM _L{i}({ldim}) AS {tname}")
+                else:
+                    decl_lines.append(f"DIM _L{i} AS {tname}")
+            header, trailing = 12 + 8 * local_cnt, 0
+        else:
+            raise DecompileError(f"bad local_cnt {local_cnt} in script header")
     else:
         raise DecompileError(f"bad script header {compiled[:12].hex()}")
     decompiler = _Decompiler(var_names, functions, window_names)
@@ -637,7 +770,7 @@ def decompile_script(compiled: bytes, var_names=None, functions=None,
     lines, index = decompiler.parse_block(instrs, 0, end_offset, 0)
     if index != len(instrs) - 1:
         raise DecompileError("script parse did not reach end token")
-    return "\n".join(lines)
+    return "\n".join(decl_lines + lines)
 
 
 def decompile_expression(compiled: bytes, var_names=None, functions=None,

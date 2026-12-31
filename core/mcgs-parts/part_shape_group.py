@@ -142,8 +142,26 @@ own table).  No other converter changes are needed for shapes; the
 window record count stays the runtime (flat) count.
 """
 import struct
+import sys
+from pathlib import Path
 
-SHAPE_KINDS = (0x5002, 0x5004, 0x5005)
+_PARTS_DIR = str(Path(__file__).resolve().parent)
+if _PARTS_DIR not in sys.path:
+    sys.path.insert(0, _PARTS_DIR)
+
+from mcgs_script import (
+    DecompileError,
+    decompile_expression as _script_decompile_expression,
+)
+
+SHAPE_FIXED_TAIL = {
+    0x5002: 0, 0x5003: 16, 0x5004: 0, 0x5005: 8, 0x5006: 0,
+    0x500A: 8, 0x500B: 8, 0x500D: 4, 0x500F: 4, 0x5010: 12,
+    0x5011: 8, 0x5012: 8, 0x5013: 8, 0x5014: 4, 0x5016: 0,
+    0x5019: 8, 0x501A: 8, 0x501C: 0, 0x501D: 0, 0x501E: 0,
+    0x501F: 4, 0x5020: 4, 0x5022: 8, 0x5023: 8, 0x5024: 8,
+}
+SHAPE_KINDS = tuple(sorted(set(SHAPE_FIXED_TAIL) | {0x5007, 0x5017}))
 GROUP_KIND = 0x503A
 ANIM_CLASSES = {0x3001: "CAniBlink", 0x3002: "CAniBrush",
                 0x3003: "CAniClick", 0x3008: "CAniPen",
@@ -226,73 +244,21 @@ def load_var_names(datacentre):
     return names
 
 
-def decompile_expression(compiled, var_names):
+def decompile_expression(compiled, var_names, functions=None, window_names=None):
     """Compiled animation expression -> editor source text."""
     if not compiled:
         return ""
-    if not compiled.startswith(EXPR_HEADER):
-        raise UnsupportedExpression(f"bad expression header {compiled[:20].hex()}")
-    if not compiled.endswith(EXPR_TRAILER):
-        raise UnsupportedExpression(f"bad expression trailer {compiled[-7:].hex()}")
-    body = compiled[len(EXPR_HEADER):-len(EXPR_TRAILER)]
-    stack = []
-    pos = 0
-    while pos < len(body):
-        token = body[pos]
-        pos += 1
-        if token == 0x25:                       # push variable
-            var_id = struct.unpack_from("<i", body, pos)[0]
-            pos += 4
-            if var_id < 0:
-                # System variables (same ids as part_5008; none occur in
-                # shape animations in the sample, $username is -13).
-                name = SYSTEM_VARIABLES.get(var_id)
-                if name is None:
-                    raise UnsupportedExpression(
-                        f"system variable id {var_id} unknown")
-                stack.append(name)
-            elif var_names is None or var_id >= len(var_names):
-                raise UnsupportedExpression(f"variable id {var_id} not in table")
-            else:
-                stack.append(var_names[var_id])
-        elif token == 0x11:                     # push integer constant
-            value = struct.unpack_from("<i", body, pos)[0]
-            pos += 4
-            stack.append(str(value))
-        elif token == 0x74:                     # OR short-circuit jump
-            pos += 4
-        elif token == 0x65:                     # '='
-            rhs, lhs = stack.pop(), stack.pop()
-            stack.append(f"{lhs}={rhs}")
-        elif token == 0x48:                     # 'OR'
-            rhs, lhs = stack.pop(), stack.pop()
-            stack.append(f"{lhs} OR {rhs}")
-        else:
-            raise UnsupportedExpression(f"unknown token {token:#x} at {pos - 1}")
-    if len(stack) != 1:
-        raise UnsupportedExpression(f"expression stack depth {len(stack)}")
-    return stack[0]
+    if var_names is None:
+        raise UnsupportedExpression("animation expression needs DATACENTRE var names")
+    try:
+        return _script_decompile_expression(
+            compiled, var_names, functions, window_names)
+    except DecompileError as exc:
+        raise UnsupportedExpression(str(exc)) from exc
 
 
-def parse_runtime_shape(kind, code, payload):
-    """Parse a runtime 0x5002/0x5004 payload into semantic fields."""
-    if kind not in SHAPE_KINDS:
-        raise ValueError(f"not a shape kind: {kind:#x}")
-    version_style = code >> 16
-    if version_style & 0xFF != 10:
-        raise ValueError(f"unexpected shape version {version_style & 0xFF}")
-    if payload[0:3] != b"\x00" * 3 or payload[4:7] != b"\x00" * 3:
-        raise ValueError(f"unexpected shape header {payload[:7].hex()}")
-    rect_pen_brush = payload[7:55]
-    tail = payload[55:59]
-    name_len = struct.unpack_from("<I", payload, 59)[0]
-    name = payload[63:63 + name_len].decode("utf-8")
-    content = payload[63 + name_len:]
-    if len(content) < 16 or content[10:12] != b"\x00\x00":
-        raise ValueError("bad shape content/metadata")
-    anim_count = struct.unpack_from("<I", content, 12)[0]
+def _parse_shape_animations(content, pos, anim_count):
     animations = []
-    pos = 16
     for _ in range(anim_count):
         anim_type = struct.unpack_from("<I", content, pos)[0]
         pos += 4
@@ -345,26 +311,68 @@ def parse_runtime_shape(kind, code, payload):
             animations.append(dict(cls=cls, compiled=compiled, texts=texts,
                                    array2=array2, array3=array3,
                                    click_tail=click_tail))
-    corner_radii = b""
-    if kind == 0x5005:
-        corner_radii = content[pos:pos + 8]
-        if len(corner_radii) != 8:
-            raise ValueError("0x5005 missing 8-byte corner radii")
-        pos += 8
+    return animations, pos
+
+
+def parse_runtime_shape(kind, code, payload):
+    """Parse a runtime 0x5002/0x5004/0x5005/0x5006/0x5007/0x501d/0x501e payload."""
+    if kind not in SHAPE_KINDS:
+        raise ValueError(f"not a shape kind: {kind:#x}")
+    version_style = code >> 16
+    if version_style & 0xFF != 10:
+        raise ValueError(f"unexpected shape version {version_style & 0xFF}")
+    if payload[0:3] != b"\x00" * 3 or payload[4:7] != b"\x00" * 3:
+        raise ValueError(f"unexpected shape header {payload[:7].hex()}")
+    rect_pen_brush = payload[7:55]
+    tail = payload[55:59]
+    name_len = struct.unpack_from("<I", payload, 59)[0]
+    name = payload[63:63 + name_len].decode("utf-8")
+    content = payload[63 + name_len:]
+    if len(content) < 16 or content[10:12] != b"\x00\x00":
+        raise ValueError("bad shape content/metadata")
+    anim_count = struct.unpack_from("<I", content, 12)[0]
+    animations, pos = _parse_shape_animations(content, 16, anim_count)
+    extra_tail = b""
+    if kind in SHAPE_FIXED_TAIL:
+        need = SHAPE_FIXED_TAIL[kind]
+        if need:
+            extra_tail = content[pos:pos + need]
+            if len(extra_tail) != need:
+                raise ValueError(f"{kind:#x} missing {need}-byte shape tail")
+            pos += need
+    elif kind == 0x5007:
+        if pos + 6 > len(content):
+            raise ValueError("0x5007 missing polygon header")
+        n_pts = struct.unpack_from("<H", content, pos)[0]
+        poly_len = 6 + 8 * n_pts
+        extra_tail = content[pos:pos + poly_len]
+        if len(extra_tail) != poly_len:
+            raise ValueError(f"0x5007 polygon truncated: {len(extra_tail)} != {poly_len}")
+        pos += poly_len
+    elif kind == 0x5017:
+        if pos + 4 > len(content):
+            raise ValueError("0x5017 missing polyline header")
+        n_pts = struct.unpack_from("<H", content, pos + 2)[0]
+        poly_len = 4 + 8 * n_pts
+        extra_tail = content[pos:pos + poly_len]
+        if len(extra_tail) != poly_len:
+            raise ValueError(f"0x5017 polyline truncated: {len(extra_tail)} != {poly_len}")
+        pos += poly_len
     if pos != len(content):
         raise ValueError(f"shape content parsed to {pos}, len {len(content)}")
     return dict(kind=kind, style=version_style >> 8, word=payload[3],
                 rect=struct.unpack_from("<4i", rect_pen_brush, 0),
                 rect_pen_brush=rect_pen_brush, tail=tail, name=name,
                 metadata=content[:12], animations=animations,
-                corner_radii=corner_radii)
+                corner_radii=extra_tail)
 
 
-def _editor_animation(anim, var_names):
+def _editor_animation(anim, var_names, functions=None, window_names=None):
     cls = anim["cls"]
     out = b"\xff\xff\x00\x00" + struct.pack("<H", len(cls)) + cls.encode("ascii")
     out += struct.pack("<f", 1.0)
-    out += editor_text(decompile_expression(anim["compiled"], var_names))
+    out += editor_text(
+        decompile_expression(anim["compiled"], var_names, functions, window_names))
     if cls in ("CAniBrush", "CAniPen"):
         rest = anim["rest"]
         n1 = struct.unpack_from("<I", rest, 0)[0]
@@ -403,7 +411,8 @@ def denormalize_rect(rect, group_rect):
             round(gy + rect[3] * (gb - gy) / 10000))
 
 
-def convert_shape(kind, code, payload, var_names, group_rect=None):
+def convert_shape(kind, code, payload, var_names, group_rect=None,
+                  functions=None, window_names=None):
     """Runtime shape -> editor shape payload.
 
     Flat (default): absolute rect, valid as a top-level record.
@@ -417,11 +426,56 @@ def convert_shape(kind, code, payload, var_names, group_rect=None):
     out += struct.pack("<4i", *rect) + shape["rect_pen_brush"][16:]
     out += struct.pack("<H", len(shape["animations"]))
     for anim in shape["animations"]:
-        out += _editor_animation(anim, var_names)
+        out += _editor_animation(anim, var_names, functions, window_names)
     out += shape["tail"] + editor_text(shape["name"])
     out += struct.pack("<H", 12) + b"\x00\x00" + shape["metadata"][:10]
     out += shape["corner_radii"]
     return out
+
+
+def convert_symbol_5039(payload, var_names, convert_child_fn,
+                        functions=None, window_names=None):
+    """Runtime 0x5039 (Symbol / Unit CDrawCell) -> editor 0x5039 payload."""
+    ver, style_word = struct.unpack_from("<2I", payload, 0)
+    if ver != 10:
+        raise ValueError(f"0x5039 unexpected version {ver}")
+    rect_pen_brush = payload[9:57]
+    tail = payload[57:61]
+    name_len = struct.unpack_from("<I", payload, 61)[0]
+    name = payload[65:65 + name_len].decode("utf-8")
+    pos = 65 + name_len
+    meta16 = payload[pos:pos + 16]
+    pos += 16
+    anim_count = struct.unpack_from("<I", meta16, 12)[0]
+    animations, pos = _parse_shape_animations(payload, pos, anim_count)
+    child_count = struct.unpack_from("<I", payload, pos)[0]
+    pos += 4
+    ed_children = []
+    for _ in range(child_count):
+        ck, cc = struct.unpack_from("<2I", payload, pos)
+        reclen = (cc + 15) // 2 if cc & 1 else ((cc & 0xFFFF) + 12) // 2
+        cp = payload[pos + 8:pos + reclen]
+        pos += reclen
+        ed_children.append((ck, convert_child_fn(ck, cc, cp)))
+    if pos != len(payload):
+        raise ValueError(f"0x5039 trailing bytes {pos}/{len(payload)}")
+
+    out = bytearray()
+    out += struct.pack("<f2I", 317.1, 0, 1 if style_word == 0x100 else 0)
+    out += rect_pen_brush
+    out += struct.pack("<H", len(animations))
+    for anim in animations:
+        out += _editor_animation(anim, var_names, functions, window_names)
+    out += tail + editor_text(name)
+    out += struct.pack("<H", 12) + b"\x00\x00" + meta16[:10]
+    out += struct.pack("<I", len(ed_children))
+    for ck, ed_child in ed_children:
+        if len(ed_child) < 0xFFFF:
+            out += struct.pack("<IH", ck, len(ed_child))
+        else:
+            out += struct.pack("<IHI", ck, 0xFFFF, len(ed_child))
+        out += ed_child
+    return bytes(out)
 
 
 def parse_editor_shape(payload):

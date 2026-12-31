@@ -95,13 +95,13 @@ EDITOR_DEFS=[
 ]
 LANG_ORDER=[d[0] for d in EDITOR_DEFS]
 
-def build_linguist(lang0,lang1,template=None):
+def build_linguist(lang0,lang1,template=None,current_lang=0):
     extra={}; defs=EDITOR_DEFS
     if template:
         _,_,extra,_=parse_linguist_template(template)
     m0,m1=dict(lang0),dict(lang1)
     if set(m0)!=set(m1): raise ValueError('language_0/1 id sets differ')
-    out=bytearray(struct.pack('<fIIIIIII',1.0,0,1,2,0,1,12,0))
+    out=bytearray(struct.pack('<fIIIIIII',1.0,0,current_lang,2,0,1,12,0))
     for idx,(lang,name,f1,a,f2,d) in enumerate(defs):
         if idx: out+=struct.pack('<i',lang)
         out+=editor_text(name)+editor_text(f1)+struct.pack('<ii',*a)
@@ -159,24 +159,41 @@ def parse_groupuser(b,keep_password_hash=False):
 
 def _ver_tuple(ver):
     import re
-    m = re.search(r'(\d+)\.(\d+)\.(\d+)', ver or '')
-    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+    m = re.search(r'(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?', ver or '')
+    if not m:
+        return (0, 0, 0, 0)
+    return tuple(int(x or 0) for x in m.groups())
 
 def parse_version(b):
     c=Cur(b); s=c.text(); c.done()
-    # Rebuild dùng schema McgsPro 3.3.6; nếu backup gốc từ đời cao hơn
-    # (vd 3.5.1) thì chuẩn hóa MCGSVER về 3.3.6.6354 SP1.3 để mở được
-    # trên cả McgsPro 3.3.6 lẫn bản mới hơn.
+    # Rebuild dùng schema McgsPro 3.3.6.6354 SP1.3 (MCGSEXPIRY 100B,
+    # typeinfo_336.bin); nếu backup gốc từ bản mới hơn (kể cả
+    # 3.3.6.12192 SP2 hay 3.5.x) thì chuẩn hóa MCGSVER về
+    # 'McgsPro 3.3.6.6354 SP1.3' để mở sạch không báo 工程已损坏 trên
+    # cả McgsPro 3.3.6 lẫn 3.5.2.
     out_ver = s
-    if _ver_tuple(s) > (3, 3, 6):
+    if _ver_tuple(s) > (3, 3, 6, 6354):
         out_ver = 'McgsPro 3.3.6.6354 SP1.3'
-        print(f"CẢNH BÁO: backup gốc tạo bằng '{s}' (cao hơn 3.3.6) — "
-              f"đã chuẩn hóa MCGSVER về '{out_ver}' để mở được trên McgsPro 3.3.6.")
+        print(f"CẢNH BÁO: backup gốc tạo bằng '{s}' (cao hơn 3.3.6.6354) — "
+              f"đã chuẩn hóa MCGSVER về '{out_ver}' để tương thích cả 3.3.6 và 3.5.2.")
     return s,(out_ver+'\0').encode('utf-16le')
 
 def parse_identify(b):
     c=Cur(b); a=c.text(); flag=c.take(1)[0]; d=c.text(); e=c.text(); c.done()
     return dict(field1=a,flag=flag,field2=d,field3=e)
+
+def parse_current_language(objects_dir):
+    import configparser
+    ini = Path(objects_dir) / 'lan_setup.ini'
+    if not ini.is_file():
+        return 0
+    try:
+        cp = configparser.ConfigParser()
+        cp.read(ini, encoding='utf-8')
+        return int(cp.get('current_language', 'type', fallback='0').strip())
+    except Exception:
+        return 0
+
 
 def main():
     ap=argparse.ArgumentParser()
@@ -199,7 +216,8 @@ def main():
     l0=parse_runtime_language(b0) if b0 is not None else []
     l1=parse_runtime_language(b1) if b1 is not None else list(l0)
     tmpl=Path(a.linguist_template).read_bytes() if a.linguist_template else None
-    (out/'MCGSLINGUIST.bin').write_bytes(build_linguist(l0,l1,tmpl))
+    current_lang=parse_current_language(src)
+    (out/'MCGSLINGUIST.bin').write_bytes(build_linguist(l0,l1,tmpl,current_lang=current_lang))
     groups,users=parse_groupuser(find('MCGS_GROUPUSER.bin'),
                                  keep_password_hash=a.keep_password_hash)
     (out/'SecurityGroup.json').write_text(json.dumps(groups,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -210,7 +228,8 @@ def main():
     (out/'MCGSVER.bin').write_bytes(blob)
     bexp=find_opt('MCGS_EXPIRY.bin')
     bid=find_opt('MCGS_PROJECTIDENTIFY.bin')
-    meta=dict(version=ver,expiry_runtime=bexp.hex() if bexp else '',
+    meta=dict(version=ver,current_language=current_lang,
+              expiry_runtime=bexp.hex() if bexp else '',
               project_identify=parse_identify(bid) if bid else {},
               language_entries=len(l0),groups=len(groups),users=len(users))
     (out/'meta.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
