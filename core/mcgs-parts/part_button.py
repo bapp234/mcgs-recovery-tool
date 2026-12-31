@@ -237,6 +237,9 @@ def _image_dims(data):
                 h, w = struct.unpack_from(">2H", data, pos + 5)
                 return w, h
             pos += 2 + seglen
+    if data[:2] == b"BM" and len(data) >= 26:
+        w, h = struct.unpack_from("<2i", data, 18)
+        return abs(w), abs(h)
     return 0, 0
 
 
@@ -495,6 +498,19 @@ def _state_tag_at(payload, pos):
     return payload[pos:pos + 4] in _STATE_TAGS
 
 
+def _is_5028_state_at(payload, pos):
+    if pos + 24 > len(payload) or not _state_tag_at(payload, pos):
+        return False
+    nlen = _u32(payload, pos + 20)
+    if not (0 < nlen <= 64) or pos + 24 + nlen + 4 > len(payload):
+        return False
+    try:
+        layer = payload[pos + 24:pos + 24 + nlen].decode("utf-8")
+    except UnicodeError:
+        return False
+    return bool(layer) and layer.isprintable() and _u32(payload, pos + 24 + nlen) == 0
+
+
 def parse_5028_runtime(payload):
     """Head words + state blocks + tail (see module doc)."""
     d = _parse_common(payload)
@@ -521,7 +537,7 @@ def parse_5028_runtime(payload):
         save = c.pos
         n = c.u32()
         peek = payload[c.pos:c.pos + 8]
-        if peek[:3] == b"\xff\xd8\xff" or peek[:8] == b"\x89PNG\r\n\x1a\n":
+        if peek[:3] == b"\xff\xd8\xff" or peek[:8] == b"\x89PNG\r\n\x1a\n" or peek[:2] == b"BM":
             states.append(dict(kind="image", tag=tag, dims=dims, layer=layer,
                                zero=zero, image=c.take(n)))
         else:
@@ -534,9 +550,8 @@ def parse_5028_runtime(payload):
                                zero=zero, caption=caption, font_pairs=pairs,
                                colours=colours))
         # optional frame prefix words before next state
-        for k in (1, 2, 3):
-            if _state_tag_at(payload, c.pos + 4 * k) and all(
-                    _u32(payload, c.pos + 4 * j) < 16 for j in range(k)):
+        for k in range(1, 8):
+            if _is_5028_state_at(payload, c.pos + 4 * k):
                 states[-1]["next_prefix"] = c.take(4 * k)
                 break
     d["states"] = states
@@ -559,7 +574,10 @@ def _5028_state_ed(state, rect, fonts):
         out += editor_text(state["caption"])
         out += editor_font_map(state["font_pairs"], fonts)
         out += state["colours"]
-    out += state.get("next_prefix", b"")
+    np = state.get("next_prefix", b"")
+    if state["kind"] == "image" and len(np) >= 16 and np[:4] == b"\x02\x00\x00\x00":
+        np = np[:4] + np[12:]
+    out += np
     return out
 
 

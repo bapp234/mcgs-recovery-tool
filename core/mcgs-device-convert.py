@@ -262,6 +262,8 @@ def _convert_device_exact(runtime, objdata):
         raise ValueError("unsupported MCGS_DEV version byte")
     c.u32()                                # total size field
     device_count = c.u32()
+    if device_count == 0:
+        return bytes(DOC_HEADER + b"\x00\x00")
     c.u32()                                # parent record length
     parent_name, parent_display = c.text(), c.text()
     c.u32()                                # 1
@@ -322,13 +324,17 @@ def _convert_device_exact(runtime, objdata):
             deal_index += 1
 
     # Identical binary segment + register definitions, then 6 zero
-    # bytes before the second (OPC UA) device.
+    # bytes before the IP pair / optional second (OPC UA) device.
     out += runtime[segment_start:ip_start] + b"\x00" * 6
 
     c.pos = ip_start
     ip1, ip2 = c.text(), c.text()
     fixed = c.take(12)
-    c.u32()                                # 0
+    tail_zero = c.u32()
+    out += etext(ip1) + etext(ip2) + fixed + struct.pack("<I", tail_zero)
+    if child_count == 1 and c.pos == len(runtime):
+        return bytes(out)
+
     c.u32()                                # record length
     opc_name, opc_driver = c.text(), c.text()
     c.u32()                                # 1
@@ -351,7 +357,6 @@ def _convert_device_exact(runtime, objdata):
         displays.append(probe.text())
         probe.u32()
 
-    out += etext(ip1) + etext(ip2) + fixed + struct.pack("<I", 0)
     out += b"\x03\x80"                    # CDevDll class reference
     out += etext(opc_name) + etext(opc_driver)
     out += struct.pack("<I", 1) + b"\x00" * 16
@@ -423,16 +428,18 @@ def convert_control(runtime):
                 continue
             for _ in range(window_count):
                 probe.u32()                # window IDs
-            if probe.u32() != 0:
+            child_count = probe.u32()
+            if child_count > window_count:
                 continue
+            child_ids = [probe.u32() for _ in range(child_count)]
         except (ValueError, UnicodeError, struct.error):
             continue
         if probe.pos == len(runtime):
-            startup = (off, start_name, start_id)
+            startup = (off, start_name, start_id, child_ids)
             break
     if startup is None:
         raise ValueError("startup-window record not found in MCGS_CTRLDOC")
-    menu_end, start_name, start_id = startup
+    menu_end, start_name, start_id, child_ids = startup
 
     # Validate the default menu pattern and extract the !SysWindow tail.
     texts = []
@@ -464,7 +471,8 @@ def convert_control(runtime):
     props = [0, name, "", title, version, ""] + values
     out += struct.pack("<H", len(props))
     out += b"".join(_variant(v) for v in props)
-    out += struct.pack("<H", 0)            # child windows: none
+    out += struct.pack("<H", len(child_ids)) + b"".join(
+        struct.pack("<I", cid) for cid in child_ids)
     return bytes(out)
 
 

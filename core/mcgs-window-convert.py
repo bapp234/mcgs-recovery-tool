@@ -112,10 +112,29 @@ def parse_runtime(data):
     event_start = c.pos
     # Event section ends with: 01 <control_count u32> then first control.
     pos = count = None
-    for i in range(event_start, min(len(data) - 9, event_start + 65536)):
-        if data[i] == 1:
-            cnt = struct.unpack_from("<I", data, i + 1)[0]
-            if 0 < cnt < 10000 and 0x5000 <= struct.unpack_from("<I", data, i + 5)[0] < 0x5100:
+    for i in range(event_start, len(data) - 9):
+        if data[i] != 1:
+            continue
+        cnt = struct.unpack_from("<I", data, i + 1)[0]
+        if cnt == 0:
+            if i + 5 == len(data) - 8:
+                pos, count = i + 5, 0
+                break
+            continue
+        if 0 < cnt < 10000 and 0x5000 <= struct.unpack_from("<I", data, i + 5)[0] < 0x5100:
+            p = i + 5
+            ok = True
+            for _ in range(cnt):
+                if p + 8 > len(data):
+                    ok = False
+                    break
+                k, code = struct.unpack_from("<2I", data, p)
+                if not 0x5000 <= k < 0x5100:
+                    ok = False
+                    break
+                reclen = (code + 15) // 2 if code & 1 else ((code & 0xFFFF) + 12) // 2
+                p += reclen
+            if ok and p == len(data) - 8:
                 pos, count = i + 5, cnt
                 break
     if pos is None:
@@ -181,20 +200,16 @@ def build_trailer(win):
     # the only three sample windows with window scripts).
     segments = []
     pos = 0
-    for script in (s1, s2, s3):
-        if not script:
-            seg = rest[pos:pos + 17]
-            if seg != b"\x0d" + b"\x00" * 15 + b"\x01":
-                raise ValueError("empty window-script segment not found")
-            segments.append(b"\x0d" + b"\x00" * 13 + b"\x01")
-            pos += 17
-        else:
-            seg_len = struct.unpack_from("<I", rest, pos)[0] + 4
-            seg = rest[pos:pos + seg_len]
-            if len(seg) != seg_len or seg[4:16] != b"\x00" * 12:
-                raise ValueError("compiled window-script segment malformed")
-            segments.append(seg[:4] + seg[6:])
-            pos += seg_len
+    for _ in range(3):
+        if pos + 17 > len(rest):
+            raise ValueError("compiled window-script segment truncated")
+        seg_len = struct.unpack_from("<I", rest, pos)[0] + 4
+        seg = rest[pos:pos + seg_len]
+        if (len(seg) != seg_len or seg_len < 17
+                or seg[4:12] != b"\x00" * 8 or seg[-1] != 1):
+            raise ValueError("compiled window-script segment malformed")
+        segments.append(seg[:4] + seg[6:])
+        pos += seg_len
     rest = b"".join(segments) + rest[pos:]
     if (len(rest) >= 5 and rest[-5] == 1
             and struct.unpack_from("<I", rest, len(rest) - 4)[0]
@@ -636,7 +651,7 @@ def convert_control(kind, code, payload, fonts=None, ctx=None, stats=None):
         if kind in (0x5002, 0x5004):
             return convert_shape(kind, code, payload, variables)
         if kind == 0x5025:
-            return rebuild_5025(payload, fonts)
+            return rebuild_5025(payload, fonts, variables or None)
         if kind == 0x502a:
             return rebuild_502a(payload, fonts)
         if kind == 0x5027:

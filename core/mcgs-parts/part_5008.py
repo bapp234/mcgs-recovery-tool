@@ -411,7 +411,7 @@ def rebuild_5008(runtime_payload, ctx=None):
     props_head = pc.take(28)
     label2 = pc.text()
     props_tail = pc.take(24)
-    if pc.pos != len(props):
+    if pc.pos != len(props) and props[pc.pos:] != b"\x00\x00\x00\x00":
         raise ValueError("0x5008 props blob has trailing bytes")
 
     linked = bool(version_flags & 0xFF000000)

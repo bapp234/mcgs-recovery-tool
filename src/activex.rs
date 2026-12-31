@@ -144,14 +144,38 @@ fn run(log: &mut dyn FnMut(String)) {
     check_locale(log);
 }
 
-/// Tìm thư mục `Program` của các bản cài McgsPro: qua đăng ký mở
-/// file .mcp trong registry, rồi các đường dẫn thường gặp.
+/// Tìm thư mục gốc chứa `ActiveX\` / `Drivers\` từ thư mục hoặc đường dẫn chứa `McgsSetPro.exe`:
+/// - 3.3.6: `<Program>\McgsSetPro.exe` -> trả về `<Program>`
+/// - 3.5.2: `<InstallDir>\Bin\McgsSetPro.exe` -> trả về `<InstallDir>`
+pub fn resolve_install_root(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    if dir.join("McgsSetPro.exe").exists() {
+        let is_bin = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("Bin"));
+        if is_bin {
+            if let Some(parent) = dir.parent() {
+                if parent.join("Drivers").is_dir() || parent.join("ActiveX").is_dir() {
+                    return Some(parent.to_path_buf());
+                }
+            }
+        }
+        return Some(dir.to_path_buf());
+    }
+    if dir.join("Bin").join("McgsSetPro.exe").exists() {
+        return Some(dir.to_path_buf());
+    }
+    None
+}
+
+/// Tìm thư mục `Program` (hoặc gốc cài đặt 3.5.2+) của các bản cài McgsPro:
+/// qua đăng ký mở file .mcp trong registry, rồi các đường dẫn thường gặp.
 #[cfg(target_os = "windows")]
 fn detect_mcgspro_programs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    let mut push = |p: PathBuf, out: &mut Vec<PathBuf>| {
-        if p.join("McgsSetPro.exe").exists() {
-            let canon = p.canonicalize().unwrap_or(p);
+    let push = |p: PathBuf, out: &mut Vec<PathBuf>| {
+        if let Some(root) = resolve_install_root(&p) {
+            let canon = root.canonicalize().unwrap_or(root);
             if !out.contains(&canon) {
                 out.push(canon);
             }
@@ -169,10 +193,14 @@ fn detect_mcgspro_programs() -> Vec<PathBuf> {
     }
     for cand in [
         r"C:\McgsPro\Program",
+        r"C:\McgsPro",
         r"D:\mcgspro\program",
         r"D:\McgsPro\Program",
+        r"D:\McgsPro",
         r"C:\Program Files\McgsPro\Program",
+        r"C:\Program Files\McgsPro",
         r"C:\Program Files (x86)\McgsPro\Program",
+        r"C:\Program Files (x86)\McgsPro",
     ] {
         push(PathBuf::from(cand), &mut out);
     }
@@ -348,5 +376,31 @@ fn check_locale(log: &mut dyn FnMut(String)) {
                 other.unwrap_or("?")
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_install_root;
+
+    #[test]
+    fn resolve_install_root_handles_336_and_352_bin_layout() {
+        let base = std::env::temp_dir().join("mcgs_activex_root_test");
+        let _ = std::fs::remove_dir_all(&base);
+
+        let dir336 = base.join("v336").join("Program");
+        std::fs::create_dir_all(&dir336).unwrap();
+        std::fs::write(dir336.join("McgsSetPro.exe"), b"").unwrap();
+        assert_eq!(resolve_install_root(&dir336).as_deref(), Some(dir336.as_path()));
+
+        let root352 = base.join("v352");
+        let bin352 = root352.join("Bin");
+        std::fs::create_dir_all(&bin352).unwrap();
+        std::fs::create_dir_all(root352.join("Drivers")).unwrap();
+        std::fs::write(bin352.join("McgsSetPro.exe"), b"").unwrap();
+        assert_eq!(resolve_install_root(&bin352).as_deref(), Some(root352.as_path()));
+        assert_eq!(resolve_install_root(&root352).as_deref(), Some(root352.as_path()));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

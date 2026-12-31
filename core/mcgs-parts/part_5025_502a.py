@@ -212,21 +212,27 @@ def parse_5025(payload):
     range_raw = payload[pos:pos + 16]          # max, min, 0, 0 (f32)
     pos += 17                                   # + separator zero byte
     font_pairs, pos = _font_descriptor(payload, pos)
-    words = struct.unpack_from("<7I", payload, pos)
-    pos += 28
+    expr_len = struct.unpack_from("<I", payload, pos)[0]
+    pos += 4
+    compiled_expr = payload[pos:pos + expr_len]
+    pos += expr_len
+    words = (0,) + struct.unpack_from("<6I", payload, pos)
+    pos += 24
     unit_words = struct.unpack_from("<5I", payload, pos)
     pos += 20
     unit, pos = _text_at(payload, pos)
     unit_tail = struct.unpack_from("<5I", payload, pos)
     pos += 20
     rest = payload[pos:]
-    if len(rest) not in (12, 217) or (len(rest) == 12 and rest.strip(b"\x00")):
+    if len(rest) not in (12, 16, 217) or (
+            len(rest) in (12, 16) and rest.strip(b"\x00")):
         raise ValueError(f"0x5025 unknown tail length {len(rest)}")
     return dict(common=c, metadata_id=placeholder[:8], head=head,
                 variable=variable,
                 range_max=struct.unpack_from("<f", range_raw, 0)[0],
                 range_min=struct.unpack_from("<f", range_raw, 4)[0],
-                range_raw=range_raw, font_pairs=font_pairs, words=words,
+                range_raw=range_raw, font_pairs=font_pairs,
+                compiled_expr=compiled_expr, words=words,
                 unit_words=unit_words, unit=unit, unit_tail=unit_tail,
                 embedded=rest if len(rest) == 217 else None)
 
@@ -277,11 +283,18 @@ def _5025_embedded_editor(rest):
     return out
 
 
-def rebuild_5025(payload, fonts=None):
+def rebuild_5025(payload, fonts=None, var_names=None):
     """Runtime 0x5025 payload -> editor payload (byte-exact on sample)."""
     fonts = fonts or DEFAULT_FONTS
     f = parse_5025(payload)
     c = f["common"]
+    expr = ""
+    if f.get("compiled_expr") and var_names:
+        try:
+            from mcgs_script import decompile_expression
+            expr = decompile_expression(f["compiled_expr"], var_names)
+        except Exception:
+            expr = ""
     unit_block = (b"".join(struct.pack("<I", w) for w in f["unit_words"])
                   + editor_text(f["unit"])
                   + b"".join(struct.pack("<I", w) for w in f["unit_tail"]))
@@ -297,7 +310,7 @@ def rebuild_5025(payload, fonts=None):
     main = b"\x00" * 6
     main += b"".join(struct.pack("<I", w) for w in f["head"])
     main += editor_text(f["variable"]) + f["range_raw"]
-    main += editor_text("") + b"\x00" * 9 + font_array
+    main += editor_text(expr) + b"\x00" * 9 + font_array
     main += struct.pack("<2I", words[0], words[1])
     main += struct.pack("<I", words[3]) + editor_text("")
     main += struct.pack("<2I", words[5], words[6])
@@ -313,6 +326,29 @@ def rebuild_5025(payload, fonts=None):
 
 # ---------------------------------------------------------------- 0x502a
 
+def _is_502a_image(data):
+    return (data[:8] == b"\x89PNG\r\n\x1a\n"
+            or data[:3] == b"\xff\xd8\xff"
+            or data[:2] == b"BM")
+
+
+def _is_502a_record_at(payload, pos):
+    if pos + 32 > len(payload):
+        return False
+    typ, flags = struct.unpack_from("<2I", payload, pos)
+    if typ != 1 or flags not in (0x00010001, 0x00030003):
+        return False
+    nlen = struct.unpack_from("<I", payload, pos + 24)[0]
+    if not (0 < nlen <= 32) or pos + 28 + nlen + 4 > len(payload):
+        return False
+    try:
+        name = payload[pos + 28:pos + 28 + nlen].decode("utf-8")
+    except UnicodeError:
+        return False
+    return ((name.startswith("图像") or name.startswith("文本"))
+            and struct.unpack_from("<I", payload, pos + 28 + nlen)[0] == 0)
+
+
 def _parse_502a_record(payload, pos):
     typ, flags = struct.unpack_from("<2I", payload, pos)
     pos += 8
@@ -324,12 +360,12 @@ def _parse_502a_record(payload, pos):
     if name.startswith("图像"):
         plen = struct.unpack_from("<I", payload, pos)[0]
         pos += 4
-        png = payload[pos:pos + plen]
+        img = payload[pos:pos + plen]
         pos += plen
-        if png[:8] != b"\x89PNG\r\n\x1a\n":
-            raise ValueError("0x502a image record without PNG")
+        if not _is_502a_image(img):
+            raise ValueError("0x502a image record without PNG/JPEG/BMP")
         return pos, dict(kind="image", type=typ, flags=flags,
-                         geometry=geometry, name=name, zero=zero, png=png)
+                         geometry=geometry, name=name, zero=zero, png=img)
     label, pos = _text_at(payload, pos)
     pos += 1                                    # separator zero byte
     font_pairs, pos = _font_descriptor(payload, pos)
@@ -352,26 +388,41 @@ def parse_502a(payload):
     thresholds = [struct.unpack_from("<f", payload, pos + i * 4)[0]
                   for i in range(states - 1)]
     pos += 4 * (states - 1)
-    # Head segment up to the first image record, carried verbatim.
+    # Head segment up to the first image (or text-only) record.
     first = None
-    for i in range(pos, len(payload) - 35):
-        if struct.unpack_from("<I", payload, i)[0] == 1:
-            nlen = struct.unpack_from("<I", payload, i + 24)[0]
-            if nlen == 7 and payload[i + 28:i + 35] == "图像0".encode():
-                first = i
-                break
+    has_images = True
+    for marker_name in ("图像0".encode(), "文本0".encode()):
+        for i in range(pos, len(payload) - 35):
+            if struct.unpack_from("<I", payload, i)[0] == 1:
+                nlen = struct.unpack_from("<I", payload, i + 24)[0]
+                if (nlen == len(marker_name)
+                        and payload[i + 28:i + 28 + nlen] == marker_name):
+                    first = i
+                    has_images = (marker_name == "图像0".encode())
+                    break
+        if first is not None:
+            break
     if first is None:
-        raise ValueError("0x502a first image record not found")
+        raise ValueError("0x502a first image/text record not found")
     head = payload[head_start:first]
     pos = first
+    record_count = 2 * states if has_images else states
     records, markers = [], []
-    for k in range(2 * states):
+    for k in range(record_count):
         pos, record = _parse_502a_record(payload, pos)
         records.append(record)
-        if k < 2 * states - 1:
-            count = 2 if k == states - 1 else 1
-            markers.append(struct.unpack_from(f"<{count}I", payload, pos))
-            pos += 4 * count
+        if k < record_count - 1:
+            sep_words = None
+            for m in range(1, 8):
+                if _is_502a_record_at(payload, pos + 4 * m):
+                    sep_words = struct.unpack_from(f"<{m}I", payload, pos)
+                    pos += 4 * m
+                    break
+            if sep_words is None:
+                count = 2 if (has_images and k == states - 1) else 1
+                sep_words = struct.unpack_from(f"<{count}I", payload, pos)
+                pos += 4 * count
+            markers.append(sep_words)
     mode_a, mode_b = struct.unpack_from("<2I", payload, pos)
     variable, pos = _text_at(payload, pos + 8)
     tail_rest = payload[pos:]                   # index word + 20 zeros
@@ -383,10 +434,25 @@ def parse_502a(payload):
                 tail_rest=tail_rest)
 
 
-def _png_size(png):
-    if png[12:16] != b"IHDR":
-        raise ValueError("PNG without IHDR")
-    return struct.unpack_from(">2I", png, 16)
+def _image_size(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        return struct.unpack_from(">2I", data, 16)
+    if data[:3] == b"\xff\xd8\xff":
+        pos = 2
+        while pos + 9 < len(data):
+            if data[pos] != 0xFF:
+                break
+            marker = data[pos + 1]
+            seglen = struct.unpack_from(">H", data, pos + 2)[0]
+            if marker in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack_from(">2H", data, pos + 5)
+                return w, h
+            pos += 2 + seglen
+        return 0, 0
+    if data[:2] == b"BM" and len(data) >= 26:
+        w, h = struct.unpack_from("<2i", data, 18)
+        return abs(w), abs(h)
+    raise ValueError("0x502a image without valid PNG/JPEG/BMP header")
 
 
 def rebuild_502a(payload, fonts=None):
@@ -415,7 +481,7 @@ def rebuild_502a(payload, fonts=None):
         out += b"".join(struct.pack("<d", float(v))
                         for v in record["geometry"])
         if record["kind"] == "image":
-            width, height = _png_size(record["png"])
+            width, height = _image_size(record["png"])
             out += struct.pack("<3I", 2, width, height)
             out += struct.pack("<I", len(record["png"])) + record["png"]
         else:
@@ -425,7 +491,10 @@ def rebuild_502a(payload, fonts=None):
                             for lang, fid in record["font_pairs"])
             out += b"".join(struct.pack("<I", w) for w in record["tail"])
         if k < len(f["markers"]):
-            out += b"".join(struct.pack("<I", w) for w in f["markers"][k])
+            m = f["markers"][k]
+            if record["kind"] == "image" and len(m) >= 3 and m[0] == 2:
+                m = (m[0],) + m[3:]
+            out += b"".join(struct.pack("<I", w) for w in m)
     out += struct.pack("<2I", *f["mode"]) + editor_text(f["variable"])
     out += f["tail_rest"][:16] + editor_text("") + b"\x00" * 4
     return out
