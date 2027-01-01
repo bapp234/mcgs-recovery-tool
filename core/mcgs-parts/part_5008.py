@@ -503,6 +503,10 @@ def rebuild_5008(runtime_payload, ctx=None):
         vec_len = struct.unpack_from("<I", props_tail, 16)[0]
         pc.take(vec_len - 4)
         dropped_vec = True
+    elif (props_tail[12:24] == b"\x01\x00\x00\x00" + b"\x00" * 8
+          and props[pc.pos:] == b"\x00\x00\x00\x00"):
+        pc.take(4)
+        dropped_vec = True
     if pc.pos != len(props) and any(b != 0 for b in props[pc.pos:]):
         raise ValueError("0x5008 props blob has trailing bytes")
 
