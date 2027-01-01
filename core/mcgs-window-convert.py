@@ -115,6 +115,52 @@ class Cursor:
         return self.take(self.u32()).decode("utf-8")
 
 
+def _validate_window_event_tail(data, start):
+    """Verify data[start:] is <ev_cnt u32> + ev_cnt CEventDispatch blocks + 4B footer."""
+    if start + 8 >= len(data):
+        return False
+    ev_cnt = struct.unpack_from("<I", data, start)[0]
+    if not (1 <= ev_cnt <= 32):
+        return False
+    pos = start + 4
+    try:
+        for _ in range(ev_cnt):
+            pos += 4  # ev_flag
+            nlen = struct.unpack_from("<I", data, pos)[0]
+            pos += 4
+            if nlen == 0 or nlen > 64 or pos + nlen > len(data):
+                return False
+            ev_name = data[pos:pos + nlen].decode("utf-8")
+            if not all(ch.isprintable() for ch in ev_name):
+                return False
+            pos += nlen
+            pos += 12  # ev_id, z0, neg1
+            clen = struct.unpack_from("<I", data, pos)[0]
+            pos += 4
+            if clen < 4 or pos + clen > len(data) or data[pos:pos + 4] != b"\x00\x00\x00\x00":
+                return False
+            pos += clen
+            n1 = struct.unpack_from("<I", data, pos)[0]
+            pos += 4
+            if n1 > 256:
+                return False
+            for _ in range(n1):
+                slen = struct.unpack_from("<I", data, pos)[0]
+                pos += 4
+                if slen > 256 or pos + slen > len(data):
+                    return False
+                pos += slen
+            n2 = struct.unpack_from("<I", data, pos)[0]
+            pos += 4 + 4 * n2
+            n3 = struct.unpack_from("<I", data, pos)[0]
+            pos += 4 + 4 * n3
+            if n2 > 256 or n3 > 256 or pos > len(data):
+                return False
+    except (struct.error, UnicodeDecodeError):
+        return False
+    return pos == len(data) - 4
+
+
 def parse_runtime(data):
     c = Cursor(data)
     wid = c.u32()
@@ -122,7 +168,9 @@ def parse_runtime(data):
     words = [c.u32() for _ in range(17)]
     event_start = c.pos
     # Event section ends with: 01 <control_count u32> then first control.
+    # Pass 1 (strict, unchanged): standard 8-byte zero-event footer.
     pos = count = None
+    win_events_rt = None
     for i in range(event_start, len(data) - 9):
         if data[i] != 1:
             continue
@@ -148,6 +196,35 @@ def parse_runtime(data):
             if ok and p == len(data) - 8:
                 pos, count = i + 5, cnt
                 break
+    # Pass 2 (only when Pass 1 misses): window-level CEventDispatch tail (KeyDown/KeyUp).
+    if pos is None:
+        for i in range(event_start, len(data) - 9):
+            if data[i] != 1:
+                continue
+            cnt = struct.unpack_from("<I", data, i + 1)[0]
+            if cnt == 0:
+                if _validate_window_event_tail(data, i + 5):
+                    pos, count = i + 5, 0
+                    win_events_rt = data[i + 5:-4]
+                    break
+                continue
+            if 0 < cnt < 10000 and 0x5000 <= struct.unpack_from("<I", data, i + 5)[0] < 0x5100:
+                p = i + 5
+                ok = True
+                for _ in range(cnt):
+                    if p + 8 > len(data):
+                        ok = False
+                        break
+                    k, code = struct.unpack_from("<2I", data, p)
+                    if not 0x5000 <= k < 0x5100:
+                        ok = False
+                        break
+                    reclen = (code + 15) // 2 if code & 1 else ((code & 0xFFFF) + 12) // 2
+                    p += reclen
+                if ok and _validate_window_event_tail(data, p):
+                    pos, count = i + 5, cnt
+                    win_events_rt = data[p:-4]
+                    break
     if pos is None:
         raise ValueError("control count marker not found")
     event = data[event_start:pos]
@@ -161,11 +238,15 @@ def parse_runtime(data):
         reclen = (code + 15) // 2 if code & 1 else ((code & 0xFFFF) + 12) // 2
         controls.append((kind, code, data[pos + 8:pos + reclen]))
         pos += reclen
-    footer = data[pos:]
-    if len(footer) != 8:
-        raise ValueError(f"expected 8-byte footer, got {len(footer)}")
+    if win_events_rt is not None:
+        footer = b"\x00\x00\x00\x00" + data[-4:]
+    else:
+        footer = data[pos:]
+        if len(footer) != 8:
+            raise ValueError(f"expected 8-byte footer, got {len(footer)}")
     return dict(id=wid, name=name, note=note, title=title, words=words,
-                event=event, controls=controls, footer=footer)
+                event=event, controls=controls, footer=footer,
+                win_events_rt=win_events_rt)
 
 
 def parse_event(event):
@@ -178,7 +259,7 @@ def parse_event(event):
     return s1, s2, period, s3, rest
 
 
-def build_trailer(win):
+def build_trailer(win, ctx=None):
     words = list(win["words"])
     words[9] = 256  # proven: runtime 0 -> editor 256 in all 41 windows
     props = [(3, win["id"]), (8, win["name"]), (8, win["note"]), (8, win["title"])]
@@ -192,23 +273,6 @@ def build_trailer(win):
         else:
             core += struct.pack("<i", value)
     s1, s2, period, s3, rest = parse_event(win["event"])
-    # Editor event tail: 3 script texts + period + compiled rest, with
-    # editor-only zero/text padding and the footer word at the end.
-    # rest ends with: 01 <runtime control_count u32>; the editor stores
-    # 01 04 00 00 00 there instead (constant 4 in all 41 sample windows;
-    # the two windows with 4 controls only look like the count is kept),
-    # followed by 00 00 06 00 <footer_word> 00 00 00 00.
-    # Rest is three script segments (one per script text) plus the
-    # control-count word.  Each segment carries 2 more zero padding
-    # bytes in runtime than in the editor: an empty script is
-    # 0x0d + 15 zeros + 0x01 (17 bytes; editor 0x0d + 13 zeros + 0x01)
-    # and a compiled script is [len u32] + 12 zeros + bytecode + 0x01
-    # (len+4 bytes; editor [len] + 10 zeros + bytecode + 0x01, len
-    # word unchanged).  Shrinking only the empty segments (the old
-    # replace) left every window with a window script 2 bytes long
-    # per script and desynchronised the editor reader
-    # (数据读取失败 on the whole window: 自动画面/读头操作/生产数据,
-    # the only three sample windows with window scripts).
     segments = []
     pos = 0
     for _ in range(3):
@@ -226,6 +290,11 @@ def build_trailer(win):
             and struct.unpack_from("<I", rest, len(rest) - 4)[0]
             == len(win["controls"])):
         rest = rest[:-5] + b"\x01\x04\x00\x00\x00"
+    # Note: runtime window-level CEventDispatch (KeyDown/KeyUp, win["win_events_rt"])
+    # does NOT sit before the 06 00 version marker (McgsPro reads the u16 at
+    # rest+0 as a 2-byte-entry count and mis-reads CEventDispatch into footer[4:],
+    # crashing project load). Keep the verified 00 00 06 00 trailer until the exact
+    # editor CDBWndUser event-array slot is verified against a ground-truth .MCP.
     tail = (editor_text(s1) + editor_text(s2) + struct.pack("<I", period)
             + editor_text(s3) + b"\x00" * 12
             + editor_text("") * 3 + rest
@@ -795,7 +864,7 @@ def convert(data, fonts=None, ctx=None, stats=None):
         else:
             out += struct.pack("<IHI", out_kind, 0xFFFF, len(converted))
         out += converted
-    out += build_trailer(win)
+    out += build_trailer(win, ctx)
     return bytes(out), win
 
 

@@ -106,11 +106,55 @@ def _font_map_full(fpairs, fonts):
             entries = list(fpairs[:2])
     else:
         entries = list(fpairs)
+    if len(fpairs) > 2:
+        entries = list(entries) + list(fpairs[2:])
     out = struct.pack("<I", len(entries))
     for lang, fid in entries:
         lf, face = _font_entry(fid, fonts)
         out += struct.pack("<I", lang) + lf + editor_text(face)
     return out
+
+
+def parse_rt_event_array(c, ev_cnt, first_ev_flag, variables=None,
+                         functions=None, window_names=None):
+    """Parse ev_cnt runtime CEventDispatch blocks -> raw editor CObArray bytes.
+
+    Used for window-level events (KeyDown/KeyUp) in WndUser trailer where there
+    is no outer control-metadata length prefix or meta8 trailer.
+    """
+    body = bytearray(struct.pack("<H", ev_cnt))
+    for i in range(ev_cnt):
+        ev_flag = first_ev_flag if i == 0 else c.u32()
+        ev_name = c.text()
+        ev_id = c.u32()
+        _z0 = c.u32()
+        neg1 = c.u32()
+        clen = c.u32()
+        raw_comp = c.take(clen)
+        if len(raw_comp) < 4 or raw_comp[:4] != b"\x00\x00\x00\x00":
+            raise ValueError(f"bad CEventDispatch compiled header at {c.pos - clen}")
+        n1 = c.u32()
+        names_arr = [c.text() for _ in range(n1)]
+        n2 = c.u32()
+        types_arr = [c.u32() for _ in range(n2)]
+        n3 = c.u32()
+        flags_arr = [c.u32() for _ in range(n3)]
+        try:
+            script = decompile_script(raw_comp, variables, functions, window_names)
+        except Exception:
+            script = ""
+        if i == 0:
+            body += b"\xff\xff\x00\x00" + struct.pack("<H", 14) + b"CEventDispatch"
+        else:
+            body += b"\x01\x80"
+        body += struct.pack("<I", clen) + b"\x00\x00" + raw_comp[4:]
+        body += struct.pack("<H", n1) + b"".join(editor_text(s) for s in names_arr)
+        body += struct.pack("<H", n2) + b"".join(struct.pack("<I", v) for v in types_arr)
+        body += struct.pack("<H", n3) + b"".join(struct.pack("<I", v) for v in flags_arr)
+        body += struct.pack("<I", ev_flag) + editor_text(ev_name)
+        body += struct.pack("<I", ev_id) + editor_text("") + struct.pack("<I", neg1)
+        body += editor_text(script) + b"\x00\x00"
+    return bytes(body)
 
 
 def parse_rt_event_dispatches(c, ev_cnt, first_ev_flag, variables=None,
@@ -251,10 +295,12 @@ def rebuild_5030(payload, ctx=None):
     window_names = _ctx_get(ctx, "window_names")
     c = _Cursor(payload)
     ver = c.u32()
-    if ver != 11:
+    if (ver & 0xFF) != 11 or (ver & 0x00FEFF00) != 0:
         raise ValueError(f"0x5030 unexpected version {ver}")
     sty = c.u32()
     c.u8()  # flag
+    if (ver >> 16) & 0xFF == 1:
+        c.take(12)  # link/template header extension
     rpb = c.take(48)
     base = c.take(4)
     name = c.text()
@@ -297,6 +343,8 @@ def rebuild_5030(payload, ctx=None):
                 except Exception:
                     pass
             tail88 = c.take(88)
+            if tail88[87] == 1:
+                c.take(12)  # runtime cell extension when tail88[87] == 1
             cells.append((
                 cell_type, s1, s2, align, u_zero, fmt, colors40,
                 cf_pairs, w1, w2, w3, extra8, txt, tail88,

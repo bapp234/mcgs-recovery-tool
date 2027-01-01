@@ -226,7 +226,10 @@ def _common_prefix(version_float, flag, ext, rpb, base):
 
 
 def _parse_common(payload):
-    c = Cursor(payload, 9)
+    # Link/template-style header sets payload[2] == 1, inserting 12 extra bytes
+    # before rect_pen_brush (normal controls have payload[2] == 0, offset 9).
+    start = 21 if (len(payload) >= 77 and payload[2] == 1 and payload[8] in (0, 0x80)) else 9
+    c = Cursor(payload, start)
     rpb = c.take(48)
     c.take(2)                    # animation count (0 in sample)
     base = c.take(2)
@@ -254,6 +257,10 @@ def _image_dims(data):
     if data[:2] == b"BM" and len(data) >= 26:
         w, h = struct.unpack_from("<2i", data, 18)
         return abs(w), abs(h)
+    if data[:2] == b"VS":
+        m = re.search(rb'width="([\d.]+)(?:px)?"\s+height="([\d.]+)(?:px)?"', data[:512])
+        if m:
+            return round(float(m.group(1))), round(float(m.group(2)))
     return 0, 0
 
 
@@ -438,18 +445,32 @@ def parse_button_runtime(payload, pictures=None):
         d["props_pic"] = c.take(ppiclen) if ppiclen else b""
     d["paw"] = [c.u32(), c.u32()]
     d["down"] = c.text()
-    d["up"] = c.text() if ppiclen else ""
-    d["params"] = [c.u32() for _ in range(5)]
-    d["arrays"] = []
-    for strings in (False, True, False, True, False, False):
-        n = c.u32()
-        d["arrays"].append([c.text() if strings else c.u32() for _ in range(n)])
-    d["press"] = c.text()
-    d["preserved"] = c.text()
-    d["rest_arrays"] = [c.take(c.u32()) for _ in range(3)]
-    d["trailer"] = payload[c.pos:]
-    if len(d["trailer"]) != 8:
-        raise ValueError(f"button trailer {len(d['trailer'])} bytes")
+    pos_after_down = c.pos
+
+    def _parse_button_tail(read_up):
+        c.pos = pos_after_down
+        up_val = c.text() if read_up else ""
+        params = [c.u32() for _ in range(5)]
+        arrays = []
+        for strings in (False, True, False, True, False, False):
+            n = c.u32()
+            arrays.append([c.text() if strings else c.u32() for _ in range(n)])
+        press = c.text()
+        preserved = c.text()
+        rest_arrays = [c.take(c.u32()) for _ in range(3)]
+        trailer = payload[c.pos:]
+        if len(trailer) != 8:
+            raise ValueError(f"button trailer {len(trailer)} bytes")
+        return up_val, params, arrays, press, preserved, rest_arrays, trailer
+
+    try:
+        (d["up"], d["params"], d["arrays"], d["press"],
+         d["preserved"], d["rest_arrays"], d["trailer"]) = _parse_button_tail(bool(ppiclen))
+    except (ValueError, UnicodeDecodeError):
+        if ppiclen:
+            raise
+        (d["up"], d["params"], d["arrays"], d["press"],
+         d["preserved"], d["rest_arrays"], d["trailer"]) = _parse_button_tail(True)
     d["hold"] = struct.unpack_from("<H", d["trailer"], 5)[0]
     d["tail_flag"] = d["trailer"][7]
     return d
@@ -571,7 +592,7 @@ convert_button = rebuild_button
 # stores the same tag after the layer name, so it must be preserved;
 # accepting only 01 00 01 00 dumped that state (and the following one)
 # into the tail verbatim.
-_STATE_TAGS = (b"\x01\x00\x01\x00", b"\x03\x00\x03\x00", b"\x00\x00\x01\x00", b"\x00\x00\x00\x00")
+_STATE_TAGS = (b"\x01\x00\x01\x00", b"\x03\x00\x03\x00", b"\x01\x00\x03\x00", b"\x03\x00\x01\x00", b"\x00\x00\x01\x00", b"\x00\x00\x00\x00")
 
 
 def _state_tag_at(payload, pos):
@@ -630,7 +651,8 @@ def parse_5028_runtime(payload, var_names=None, functions=None, window_names=Non
         save = c.pos
         n = c.u32()
         peek = payload[c.pos:c.pos + 8]
-        if peek[:3] == b"\xff\xd8\xff" or peek[:8] == b"\x89PNG\r\n\x1a\n" or peek[:2] == b"BM":
+        if (peek[:3] == b"\xff\xd8\xff" or peek[:8] == b"\x89PNG\r\n\x1a\n"
+                or peek[:2] == b"BM" or peek[:2] == b"VS"):
             states.append(dict(kind="image", tag=tag, dims=dims, layer=layer,
                                zero=zero, image=c.take(n)))
         else:
@@ -652,7 +674,7 @@ def parse_5028_runtime(payload, var_names=None, functions=None, window_names=Non
     return d
 
 
-def _5028_state_ed(state, rect, fonts):
+def _5028_state_ed(state, rect, fonts, next_kind=None):
     # Dims are signed (text layers can sit at negative offsets); the
     # editor doubles are the signed values, not the u32 bit pattern.
     dims = struct.unpack("<4i", struct.pack("<4I", *state["dims"]))
@@ -668,32 +690,19 @@ def _5028_state_ed(state, rect, fonts):
         out += editor_font_map(state["font_pairs"], fonts)
         out += state["colours"]
     np = state.get("next_prefix", b"")
-    if state["kind"] == "image" and len(np) >= 16 and np[:4] == b"\x02\x00\x00\x00":
+    # McgsPro 3.5.2 inserts an 8B (u32=0, COLORREF) pair at np[4:12]:
+    #   image->image is 16B (02, 00, COLORREF, 01)
+    #   image->text  is 20B (02, 00, COLORREF, n_text_states, 01)
+    # Whereas 3.3.6 image->text with an empty image state is 16B:
+    #   (02, 00=empty_img_state, n_text_states<64, 01) -> MUST be kept intact!
+    if (state["kind"] == "image" and len(np) >= 16 and np[:4] == b"\x02\x00\x00\x00"
+            and (next_kind == "image" or len(np) >= 20 or _u32(np, 8) >= 256)):
         np = np[:4] + np[12:]
     out += np
     return out
 
 
-def _5028_tail_ed(tail, var_names=None, functions=None, window_names=None):
-    """Runtime tail -> editor tail.
-
-    Grammar (35/35 sample controls): two variable bindings
-    [text, var_id, word, word, word], then a segment
-    [A, B, f1, f2, 0, 5, 1, 1, compiled_len, compiled, 14 trailing].
-    The editor form is bindings as editor texts, then
-    [X, A, B, f1, f2, 0, 5, 1, 0, 1, editor_text(expression),
-    trailing[:10]], where the expression decompiles from the compiled
-    bytes (a single variable in the sample, e.g. M2; empty when
-    compiled_len is 0).  Carrying the runtime segment verbatim (the
-    old behaviour) desynchronises the editor reader: it expects the
-    expression text where the runtime has compiled bytecode, and 10
-    trailing bytes where the runtime has 14.
-
-    X has no runtime source (editor-only flag): it is 1 in 22/35
-    sample controls and 0 whenever the two bindings name different
-    variables (10/10), so emit that rule (32/35 exact); either value
-    parses, only the flag semantics may differ on the other 3.
-    """
+def _parse_5028_tail_body(tail, var_names=None, functions=None, window_names=None):
     c = Cursor(tail)
     bindings = []
     for _ in range(2):
@@ -728,6 +737,30 @@ def _5028_tail_ed(tail, var_names=None, functions=None, window_names=None):
     return bytes(out)
 
 
+def _5028_tail_ed(tail, var_names=None, functions=None, window_names=None):
+    """Runtime tail -> editor tail (with fallback for trailing state-footer prefix)."""
+    try:
+        return _parse_5028_tail_body(tail, var_names, functions, window_names)
+    except (ValueError, UnicodeDecodeError) as first_exc:
+        # Some multi-state 0x5028 controls carry a trailing state footer after
+        # the last state before the two variable bindings:
+        # - 16B image state footer starting with 02 00 00 00 (trimmed to 8B in editor)
+        # - 4B zero word after a text state
+        candidates = []
+        if len(tail) > 16 and tail[:4] == b"\x02\x00\x00\x00":
+            candidates.append((16, tail[:4] + tail[12:16]))
+        if len(tail) > 4 and tail[:4] == b"\x00\x00\x00\x00":
+            candidates.append((4, b"\x00\x00\x00\x00"))
+        for skip, ed_prefix in candidates:
+            try:
+                return ed_prefix + _parse_5028_tail_body(
+                    tail[skip:], var_names, functions, window_names
+                )
+            except (ValueError, UnicodeDecodeError):
+                continue
+        raise first_exc
+
+
 def rebuild_5028(payload, fonts=None, var_names=None,
                  functions=None, window_names=None):
     d = parse_5028_runtime(payload, var_names, functions, window_names)
@@ -743,8 +776,10 @@ def rebuild_5028(payload, fonts=None, var_names=None,
     else:
         out += editor_text(d["name"]) + write_count(12) + b"\x00\x00" + d["meta16"][:10]
     out += d["head"]
-    for state in d["states"]:
-        out += _5028_state_ed(state, rect, fonts)
+    states = d["states"]
+    for si, state in enumerate(states):
+        nxt_kind = states[si + 1]["kind"] if si + 1 < len(states) else None
+        out += _5028_state_ed(state, rect, fonts, next_kind=nxt_kind)
     out += _5028_tail_ed(d["tail"], var_names, functions, window_names)
     return out
 

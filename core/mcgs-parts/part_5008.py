@@ -152,7 +152,7 @@ FUNCTION_NAMES = {
     13: "!GetCurrentUser", 14: "!SilentLogOff", 15: "!SaveData",
     16: "!SaveSingleDataInit", 17: "!FlushDataInitValueToDisk",
 }
-ANIM_CLASSES = {1: "CAniBlink", 2: "CAniBrush", 7: "CAniOutput", 6: "CAniInput", 11: "CAniVisible"}
+ANIM_CLASSES = {1: "CAniBlink", 2: "CAniBrush", 3: "CAniClick", 7: "CAniOutput", 6: "CAniInput", 9: "CAniSize", 11: "CAniVisible"}
 
 
 def _editor_text(value):
@@ -325,6 +325,8 @@ def _font_map(font_pairs, fonts):
         same_metrics = (logfont0[0:4] == logfont1[0:4]
                         and logfont0[16:20] == logfont1[16:20])
         entries = [(lang0, font0)] if same_metrics and font0 != font1 else pairs
+    if len(font_pairs) > 2:
+        entries = list(entries) + list(font_pairs[2:])
     out = struct.pack("<I", len(entries))
     for language, font_id in entries:
         logfont, face = _font_entry(font_id, fonts)
@@ -388,6 +390,32 @@ def rebuild_5008(runtime_payload, ctx=None):
                     expr = ""
             fields = struct.pack("<H", n1) + thresholds + struct.pack("<H", n2) + colors
             entry = _editor_text(expr) + fields
+        elif class_code == 3:      # CAniClick
+            n = c.u32()
+            texts = [c.text() for _ in range(n)]
+            n2 = c.u32()
+            array2 = [c.u32() for _ in range(n2)]
+            n3 = c.u32()
+            array3 = [c.u32() for _ in range(n3)]
+            click_tail = c.take(8)
+            expr = _decode_expression(compiled, variables, functions)
+            if expr is None:
+                try:
+                    from mcgs_script import decompile_expression
+                    expr = decompile_expression(
+                        compiled, variables, functions, window_names)
+                except Exception:
+                    expr = ""
+            entry = (
+                _editor_text(expr)
+                + struct.pack("<H", len(texts))
+                + b"".join(_editor_text(t) for t in texts)
+                + struct.pack("<H", len(array2))
+                + b"".join(struct.pack("<I", v) for v in array2)
+                + struct.pack("<H", len(array3))
+                + b"".join(struct.pack("<I", v) for v in array3)
+                + click_tail
+            )
         elif class_code == 7:      # CAniOutput
             off_text = c.text()
             on_text = c.text()
@@ -404,6 +432,17 @@ def rebuild_5008(runtime_payload, ctx=None):
                      + _editor_text(on_text) + fields)
         elif class_code == 1:      # CAniBlink
             fields = c.take(20)
+            expr = _decode_expression(compiled, variables, functions)
+            if expr is None:
+                try:
+                    from mcgs_script import decompile_expression
+                    expr = decompile_expression(
+                        compiled, variables, functions, window_names)
+                except Exception:
+                    expr = ""
+            entry = _editor_text(expr) + fields
+        elif class_code == 9:      # CAniSize
+            fields = c.take(24)
             expr = _decode_expression(compiled, variables, functions)
             if expr is None:
                 try:
@@ -459,9 +498,15 @@ def rebuild_5008(runtime_payload, ctx=None):
     props_head = pc.take(28)
     label2 = pc.text()
     props_tail = pc.take(24)
-    if props_tail[12:16] == b"\x01\x00\x00\x00" and props_tail[20:22] == b"VE":
+    dropped_vec = False
+    if props_tail[12:16] == b"\x01\x00\x00\x00" and props_tail[20:22] in (b"VE", b"VS"):
         vec_len = struct.unpack_from("<I", props_tail, 16)[0]
         pc.take(vec_len - 4)
+        dropped_vec = True
+    elif (props_tail[12:24] == b"\x01\x00\x00\x00" + b"\x00" * 8
+          and props[pc.pos:] == b"\x00\x00\x00\x00"):
+        pc.take(4)
+        dropped_vec = True
     if pc.pos != len(props) and any(b != 0 for b in props[pc.pos:]):
         raise ValueError("0x5008 props blob has trailing bytes")
 
@@ -486,7 +531,7 @@ def rebuild_5008(runtime_payload, ctx=None):
     out += _editor_text(label1)
     out += props_head
     out += _editor_text(label2)
-    out += props_tail[:16] + b"\x00\x00"
+    out += ((props_tail[:12] + b"\x00\x00\x00\x00") if dropped_vec else props_tail[:16]) + b"\x00\x00"
     out += colour + bytes([alignment]) + b"\x00\x00"
     out += _font_map(font_pairs, fonts)
     out += POST_SEGMENT
