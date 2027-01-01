@@ -152,7 +152,7 @@ FUNCTION_NAMES = {
     13: "!GetCurrentUser", 14: "!SilentLogOff", 15: "!SaveData",
     16: "!SaveSingleDataInit", 17: "!FlushDataInitValueToDisk",
 }
-ANIM_CLASSES = {1: "CAniBlink", 2: "CAniBrush", 7: "CAniOutput", 6: "CAniInput", 9: "CAniSize", 11: "CAniVisible"}
+ANIM_CLASSES = {1: "CAniBlink", 2: "CAniBrush", 3: "CAniClick", 7: "CAniOutput", 6: "CAniInput", 9: "CAniSize", 11: "CAniVisible"}
 
 
 def _editor_text(value):
@@ -388,6 +388,32 @@ def rebuild_5008(runtime_payload, ctx=None):
                     expr = ""
             fields = struct.pack("<H", n1) + thresholds + struct.pack("<H", n2) + colors
             entry = _editor_text(expr) + fields
+        elif class_code == 3:      # CAniClick
+            n = c.u32()
+            texts = [c.text() for _ in range(n)]
+            n2 = c.u32()
+            array2 = [c.u32() for _ in range(n2)]
+            n3 = c.u32()
+            array3 = [c.u32() for _ in range(n3)]
+            click_tail = c.take(8)
+            expr = _decode_expression(compiled, variables, functions)
+            if expr is None:
+                try:
+                    from mcgs_script import decompile_expression
+                    expr = decompile_expression(
+                        compiled, variables, functions, window_names)
+                except Exception:
+                    expr = ""
+            entry = (
+                _editor_text(expr)
+                + struct.pack("<H", len(texts))
+                + b"".join(_editor_text(t) for t in texts)
+                + struct.pack("<H", len(array2))
+                + b"".join(struct.pack("<I", v) for v in array2)
+                + struct.pack("<H", len(array3))
+                + b"".join(struct.pack("<I", v) for v in array3)
+                + click_tail
+            )
         elif class_code == 7:      # CAniOutput
             off_text = c.text()
             on_text = c.text()

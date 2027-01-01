@@ -177,14 +177,15 @@ def _common_runtime(payload):
         raise ValueError("control payload too short")
     version, style = struct.unpack_from("<2I", payload, 0)
     flag = payload[8]
-    rect_pen_brush = payload[9:57]
-    anim = struct.unpack_from("<H", payload, 57)[0]
-    base = payload[59:61]
-    n = struct.unpack_from("<I", payload, 61)[0]
-    name = payload[65:65 + n].decode("utf-8")
+    start = 21 if (len(payload) >= 77 and payload[2] == 1 and payload[8] in (0, 0x80)) else 9
+    rect_pen_brush = payload[start:start + 48]
+    anim = struct.unpack_from("<H", payload, start + 48)[0]
+    base = payload[start + 50:start + 52]
+    n = struct.unpack_from("<I", payload, start + 52)[0]
+    name = payload[start + 56:start + 56 + n].decode("utf-8")
     return dict(version=version, style=style, flag=flag,
                 rect_pen_brush=rect_pen_brush, anim=anim, base=base,
-                name=name, pos=65 + n)
+                name=name, pos=start + 56 + n)
 
 
 def _text_at(buf, pos):

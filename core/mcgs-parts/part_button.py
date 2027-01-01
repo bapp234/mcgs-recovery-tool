@@ -228,7 +228,7 @@ def _common_prefix(version_float, flag, ext, rpb, base):
 def _parse_common(payload):
     # Link/template-style header sets payload[2] == 1, inserting 12 extra bytes
     # before rect_pen_brush (normal controls have payload[2] == 0, offset 9).
-    start = 21 if (len(payload) >= 73 and payload[2] == 1 and payload[8] == 0) else 9
+    start = 21 if (len(payload) >= 77 and payload[2] == 1 and payload[8] in (0, 0x80)) else 9
     c = Cursor(payload, start)
     rpb = c.take(48)
     c.take(2)                    # animation count (0 in sample)
@@ -592,7 +592,7 @@ convert_button = rebuild_button
 # stores the same tag after the layer name, so it must be preserved;
 # accepting only 01 00 01 00 dumped that state (and the following one)
 # into the tail verbatim.
-_STATE_TAGS = (b"\x01\x00\x01\x00", b"\x03\x00\x03\x00", b"\x00\x00\x01\x00", b"\x00\x00\x00\x00")
+_STATE_TAGS = (b"\x01\x00\x01\x00", b"\x03\x00\x03\x00", b"\x01\x00\x03\x00", b"\x03\x00\x01\x00", b"\x00\x00\x01\x00", b"\x00\x00\x00\x00")
 
 
 def _state_tag_at(payload, pos):

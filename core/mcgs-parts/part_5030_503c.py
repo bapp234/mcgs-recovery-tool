@@ -293,10 +293,12 @@ def rebuild_5030(payload, ctx=None):
     window_names = _ctx_get(ctx, "window_names")
     c = _Cursor(payload)
     ver = c.u32()
-    if ver != 11:
+    if (ver & 0xFF) != 11 or (ver & 0x00FEFF00) != 0:
         raise ValueError(f"0x5030 unexpected version {ver}")
     sty = c.u32()
     c.u8()  # flag
+    if (ver >> 16) & 0xFF == 1:
+        c.take(12)  # link/template header extension
     rpb = c.take(48)
     base = c.take(4)
     name = c.text()
@@ -339,6 +341,8 @@ def rebuild_5030(payload, ctx=None):
                 except Exception:
                     pass
             tail88 = c.take(88)
+            if tail88[87] == 1:
+                c.take(12)  # runtime cell extension when tail88[87] == 1
             cells.append((
                 cell_type, s1, s2, align, u_zero, fmt, colors40,
                 cf_pairs, w1, w2, w3, extra8, txt, tail88,

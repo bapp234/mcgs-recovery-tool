@@ -430,7 +430,7 @@ def convert_symbol_5039(payload, var_names, convert_child_fn,
                         functions=None, window_names=None):
     """Runtime 0x5039 (Symbol / Unit CDrawCell) -> editor 0x5039 payload."""
     ver, style_word = struct.unpack_from("<2I", payload, 0)
-    if ver != 10:
+    if (ver & 0xFF) != 10:
         raise ValueError(f"0x5039 unexpected version {ver}")
     rect_pen_brush = payload[9:57]
     tail = payload[57:61]
@@ -454,7 +454,7 @@ def convert_symbol_5039(payload, var_names, convert_child_fn,
         raise ValueError(f"0x5039 trailing bytes {pos}/{len(payload)}")
 
     out = bytearray()
-    out += struct.pack("<f2I", 317.1, 0, 1 if style_word == 0x100 else 0)
+    out += struct.pack("<f2I", 317.1, (ver >> 8) & 0xFF, 1 if style_word == 0x100 else 0)
     out += rect_pen_brush
     out += struct.pack("<H", len(animations))
     for anim in animations:
