@@ -1,4 +1,5 @@
-"""McgsPro runtime -> editor converters for 5 rare dashboard controls:
+"""McgsPro runtime -> editor converters for 6 rare dashboard/flow controls:
+  - 0x5026: CDrawFlow (流动块)
   - 0x5029: CDrawSlider (滑动输入器)
   - 0x502d: CDrawPic (实时曲线)
   - 0x502e: CDrawHisPic (历史曲线)
@@ -7,7 +8,7 @@
 
 All field layouts and bit-packing rules are reverse-engineered 1:1 from
 McgsSetPro.exe CompileToRun (slot[37]) and Serialize (SerB) and verified
-against all 12 ground-truth instances in McgsPro 3.5.2 official samples.
+against real instances from McgsPro 3.5.2 samples and customer backups.
 """
 
 import struct
@@ -390,4 +391,35 @@ def rebuild_502e(payload, ctx=None):
     out += tail_blk
     out += struct.pack("<I", f254_ed)
     out += b"\x00" * 6  # 3 empty CStringArrays
+    return bytes(out)
+
+
+def rebuild_5026(payload, ctx=None):
+    """Runtime 0x5026 (CDrawFlow / 流动块) -> editor 0x5026."""
+    c, sty, rpb, base, name, meta16, event_meta = _parse_rt_common(
+        payload, "0x5026", ctx
+    )
+    f6 = c.take(6 * 4)  # +0xF0, +0xF4, +0xFC, +0x100, +0x104, +0x108
+    s10C = c.text()
+    flags = c.u32()
+    s128 = c.text()
+    f140 = c.u32()
+    n_pts = c.u32()
+    cap_pts = c.u32()
+    pts_raw = c.take(n_pts * 8)
+    b110 = _rt_bytes(c)
+    b12C = _rt_bytes(c)
+    _ext = _rt_bytes(c)
+    if c.pos != len(payload):
+        raise ValueError(f"0x5026 trailing bytes {c.pos}/{len(payload)}")
+
+    out = _ed_prefix(1.0, sty, rpb, base, name, meta16, event_meta)
+    out += _mfc_byte_array(b110)
+    out += _mfc_byte_array(b12C)
+    out += f6
+    out += editor_text(s10C)
+    out += struct.pack("<I", flags)
+    out += editor_text(s128)
+    out += struct.pack("<3I", f140, n_pts, cap_pts)
+    out += pts_raw
     return bytes(out)

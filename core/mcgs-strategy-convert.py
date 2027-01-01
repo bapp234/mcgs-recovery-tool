@@ -171,17 +171,30 @@ def write_fields(writer: Writer, node: Node):
             writer.string(f["event_expression"])
             for word in f["event_words"]:
                 writer.u32(word)
+        elif node.class_name == "CTriggerKey":
+            for word in f["key_words"]:
+                writer.u32(word)
+        elif node.class_name == "CTriggerAlarm":
+            for word in f["alarm_head"]:
+                writer.u32(word)
+            writer.string(f["alarm_expr"])
+            for word in f["alarm_tail"]:
+                writer.u32(word)
+        elif node.class_name == "CTriggerInterrupt":
+            writer.u32(f["interrupt_id"])
     else:
         raise ValueError(f"Unsupported class {node.class_name}")
 
 
 TRIGGER_CLASSES = {
+    2: "CTriggerUser",
     3: "CTriggerStart",
     4: "CTriggerEnd",
+    5: "CTriggerKey",
     6: "CTriggerLoop",
     7: "CTriggerEvent",
-    # Not present in the sample; standard McgsPro user-trigger type.
-    5: "CTriggerUser",
+    8: "CTriggerAlarm",
+    9: "CTriggerInterrupt",
 }
 
 DEFAULT_NOTES = {
@@ -190,6 +203,9 @@ DEFAULT_NOTES = {
     2: "按照设定的时间循环运行",
     3: "当用户触发时运行",
     4: "当确定的条件满足时运行",
+    5: "当按键触发时运行",
+    6: "当报警产生时运行",
+    7: "当中断触发时运行",
 }
 
 
@@ -473,6 +489,17 @@ class _Decompiler:
                 if tail != b"\x00" * 8:
                     raise DecompileError(f"object call tail {tail.hex()} at {start}")
                 operands = (kind, depth, ids, method, ret_type)
+            elif op == 0x0B:
+                if pos + 5 > len(data):
+                    raise DecompileError(f"truncated object ref at {start}")
+                kind = struct.unpack_from("<i", data, pos)[0]
+                depth = data[pos + 4]
+                pos += 5
+                if depth < 1 or depth > 4 or pos + 4 * depth > len(data):
+                    raise DecompileError(f"object ref depth {depth} at {start}")
+                ids = struct.unpack_from(f"<{depth}I", data, pos)
+                pos += 4 * depth
+                operands = (kind, depth, ids)
             else:
                 raise DecompileError(f"unknown opcode {op:#04x} at {start}")
             instrs.append((start, op, operands, pos))
@@ -481,6 +508,16 @@ class _Decompiler:
                     raise DecompileError(
                         f"trailing bytes after end at {pos}/{len(data)}")
                 return instrs
+
+    def object_ref(self, operands):
+        kind, depth, ids = operands
+        if kind == -1 and depth == 1:
+            name = self.window_names.get(ids[0])
+            if name is None:
+                raise DecompileError(f"window id {ids[0]} not in table")
+            return ("atom", name)
+        raise DecompileError(
+            f"unknown object ref kind={kind} depth={depth} ids={ids}")
 
     def object_call(self, operands):
         kind, depth, ids, method, _ret = operands
@@ -562,6 +599,8 @@ class _Decompiler:
                 stack.append(("bin", pending.pop(), left, right))
             elif op == 0x07:
                 stack.append(self.function_call(operands, stack))
+            elif op == 0x0B:
+                stack.append(self.object_ref(operands))
             else:
                 raise DecompileError(
                     f"opcode {op:#04x} not valid in WHILE condition at {offset}")
@@ -626,6 +665,8 @@ class _Decompiler:
                             raise DecompileError(f"void call in expression at {offset}")
                         lines.append(indent + _render(stack.pop()))
                         break
+                elif op == 0x0B:
+                    stack.append(self.object_ref(operands))
                 elif op == 0x05:
                     if stack or pending:
                         raise DecompileError(f"object call in expression at {offset}")
@@ -820,6 +861,8 @@ def decompile_expression(compiled: bytes, var_names=None, functions=None,
             stack.append(("bin", pending.pop(), left, right))
         elif op == 0x07:
             stack.append(decompiler.function_call(operands, stack))
+        elif op == 0x0B:
+            stack.append(decompiler.object_ref(operands))
         elif op in (0x2C, 0x2D):
             if len(stack) != 1 or pending:
                 raise DecompileError("expression stack depth at return")
@@ -927,6 +970,14 @@ def parse_runtime(data: bytes, var_names=None, functions=None,
             fields["event_cache"] = cursor.take(cursor.u32())
             fields["event_expression"] = cursor.text()
             fields["event_words"] = [cursor.u32(), cursor.u32()]
+        elif class_name == "CTriggerKey":
+            fields["key_words"] = [cursor.u32(), cursor.u32()]
+        elif class_name == "CTriggerAlarm":
+            fields["alarm_head"] = [cursor.u32(), cursor.u32()]
+            fields["alarm_expr"] = cursor.text()
+            fields["alarm_tail"] = [cursor.u32(), cursor.u32()]
+        elif class_name == "CTriggerInterrupt":
+            fields["interrupt_id"] = cursor.u32()
         triggers.append(Node(class_name, fields))
 
     if cursor.pos != len(data):

@@ -68,6 +68,7 @@ from part_5008 import rebuild_5008
 from part_5025_502a import rebuild_5025, rebuild_502a
 from part_5030_503c import rebuild_5030, rebuild_503c
 from part_dashboard import (
+    rebuild_5026,
     rebuild_5029,
     rebuild_502d,
     rebuild_502e,
@@ -686,6 +687,8 @@ def convert_control(kind, code, payload, fonts=None, ctx=None, stats=None):
         if kind == 0x5025:
             return rebuild_5025(payload, fonts, variables or None,
                                 ctx.get("functions"), ctx.get("window_names"))
+        if kind == 0x5026:
+            return rebuild_5026(payload, ctx)
         if kind == 0x502a:
             return rebuild_502a(payload, fonts)
         if kind == 0x5027:
