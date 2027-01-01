@@ -115,12 +115,8 @@ def _objdata_names(blob, group_strings, alarm_size, alarm_tail):
                 read_etext(cursor)
                 cursor.take(alarm_tail)
         target_count = cursor.u32()
-        pointer = kind != 0xFFFFFFFF and struct.unpack_from("<I", prefix, 24)[0] == 1
-        if pointer:
-            for _ in range(target_count):
-                read_etext(cursor)
-        else:
-            cursor.take(4 * target_count)
+        for _ in range(target_count):
+            read_etext(cursor)
         read_etext(cursor)  # index
         names[native_id] = name
     if cursor.pos != len(blob):
@@ -162,10 +158,15 @@ def _channel_record(cursor):
     cursor.pos += 17
     deal = None
     if raw[16] == 0x01:
-        header = cursor.take(8)
-        if header != b"\x01\x00\x00\x00\x05\x01\x00\x00":
-            raise ValueError(f"bad deal-method header {header.hex()} at {start}")
-        deal = cursor.take(32)
+        dcnt = cursor.u32()
+        if dcnt == 0:
+            deal = None
+        else:
+            for _ in range(dcnt):
+                hdr4 = cursor.take(4)
+                if hdr4 != b"\x05\x01\x00\x00":
+                    raise ValueError(f"bad deal-method header {hdr4.hex()} at {start}")
+                deal = cursor.take(32)
     return var_id, kind, deal
 
 

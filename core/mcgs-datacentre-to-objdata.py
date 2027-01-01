@@ -42,9 +42,10 @@ def editor_text(value):
 def convert(blob):
     if len(blob) < 17:
         raise ValueError("MCGS_DATACENTRE is too short")
-    count = struct.unpack_from("<H", blob, 5)[0]
+    count = struct.unpack_from("<I", blob, 5)[0]
     cursor = Cursor(blob, 17)
-    body = bytearray()
+    records = []
+    id_to_name = {}
 
     for _ in range(count):
         name = runtime_text(cursor)
@@ -68,10 +69,23 @@ def convert(blob):
             for _ in range(cursor.u32()):
                 alarms.append((cursor.take(40), runtime_text(cursor)))
         target_count = cursor.u32()
-        pointer = kind != 0xFFFFFFFF and struct.unpack_from("<I", prefix, 24)[0] == 1
-        targets = ([runtime_text(cursor) for _ in range(target_count)] if pointer
-                   else [cursor.u32() for _ in range(target_count)])
+        target_ids = [cursor.u32() for _ in range(target_count)]
 
+        native_id = struct.unpack_from("<I", prefix, len(prefix) - 12)[0]
+        id_to_name[native_id] = name
+        records.append((
+            name, note, unit, kind, mid_text, initial, prefix,
+            member_count, members, alarm_on, alarms, target_count, target_ids,
+        ))
+
+    if cursor.pos != len(blob):
+        raise ValueError(f"Parsed to {cursor.pos}, expected EOF {len(blob)}")
+
+    body = bytearray()
+    for (
+        name, note, unit, kind, mid_text, initial, prefix,
+        member_count, members, alarm_on, alarms, target_count, target_ids,
+    ) in records:
         mid_raw_len = 4 + len(mid_text.encode("utf-8"))
         initial_raw_len = 4 + len(initial.encode("utf-8"))
         editor_prefix = (
@@ -82,6 +96,14 @@ def convert(blob):
             + prefix[36 + mid_raw_len + 28 + initial_raw_len:]
         )
 
+        flag24, idx_var_id = struct.unpack_from("<2I", prefix, 24)
+        pointer = kind != 0xFFFFFFFF and flag24 == 1
+        index_name = (
+            id_to_name.get(idx_var_id, "")
+            if pointer and idx_var_id != 0xFFFFFFFF
+            else ""
+        )
+
         extension = struct.pack("<I", member_count)
         extension += b"".join(struct.pack("<I", value) for value in members)
         extension += struct.pack("<I", alarm_on)
@@ -89,15 +111,12 @@ def convert(blob):
             extension += struct.pack("<I", len(alarms))
             extension += b"".join(fixed + editor_text(label) for fixed, label in alarms)
         extension += struct.pack("<I", target_count)
-        extension += (b"".join(editor_text(value) for value in targets) if pointer
-                      else b"".join(struct.pack("<I", value) for value in targets))
-        extension += editor_text("")
+        extension += b"".join(editor_text(id_to_name.get(tid, "")) for tid in target_ids)
+        extension += editor_text(index_name)
 
         body += editor_text(name) + editor_text(note) + editor_text(unit)
         body += editor_prefix + extension
 
-    if cursor.pos != len(blob):
-        raise ValueError(f"Parsed to {cursor.pos}, expected EOF {len(blob)}")
     return struct.pack("<fII", 12.0, len(body) + 4, count) + bytes(body)
 
 

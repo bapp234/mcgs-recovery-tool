@@ -571,7 +571,7 @@ convert_button = rebuild_button
 # stores the same tag after the layer name, so it must be preserved;
 # accepting only 01 00 01 00 dumped that state (and the following one)
 # into the tail verbatim.
-_STATE_TAGS = (b"\x01\x00\x01\x00", b"\x03\x00\x03\x00")
+_STATE_TAGS = (b"\x01\x00\x01\x00", b"\x03\x00\x03\x00", b"\x00\x00\x01\x00", b"\x00\x00\x00\x00")
 
 
 def _state_tag_at(payload, pos):
@@ -601,15 +601,15 @@ def parse_5028_runtime(payload):
     # Head ends at the first state tag; states then follow back to back,
     # each optionally preceded by u32 frame-prefix words.
     pos = -1
-    for tag in _STATE_TAGS:
-        found = payload.find(tag, head_start)
-        if found >= 0 and (pos < 0 or found < pos):
-            pos = found
+    for p in range(head_start, len(payload) - 28):
+        if _is_5028_state_at(payload, p):
+            pos = p
+            break
     if pos < 0:
         raise ValueError("0x5028: no state block")
     d["head"] = payload[head_start:pos]
     c.pos = pos
-    while _state_tag_at(payload, c.pos):
+    while _is_5028_state_at(payload, c.pos):
         tag = c.take(4)
         dims = [c.u32() for _ in range(4)]
         layer = c.text()

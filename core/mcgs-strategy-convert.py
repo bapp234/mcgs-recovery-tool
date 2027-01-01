@@ -309,7 +309,7 @@ class DecompileError(ValueError):
 
 def load_var_names(datacentre: bytes) -> list[str]:
     """Variable names in DATACENTRE order; index == bytecode variable id."""
-    count = struct.unpack_from("<H", datacentre, 5)[0]
+    count = struct.unpack_from("<I", datacentre, 5)[0]
     pos = 17
     names = []
 
@@ -338,14 +338,7 @@ def load_var_names(datacentre: bytes) -> list[str]:
                 pos += 40
                 _, pos = text(pos)
         target_count = struct.unpack_from("<I", datacentre, pos)[0]
-        pos += 4
-        pointer = (kind != 0xFFFFFFFF
-                   and struct.unpack_from("<I", prefix, 24)[0] == 1)
-        if pointer:
-            for _ in range(target_count):
-                _, pos = text(pos)
-        else:
-            pos += 4 * target_count
+        pos += 4 + 4 * target_count
         names.append(name)
     if pos != len(datacentre):
         raise DecompileError(f"DATACENTRE parsed to {pos}, EOF {len(datacentre)}")

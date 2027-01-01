@@ -152,7 +152,7 @@ FUNCTION_NAMES = {
     13: "!GetCurrentUser", 14: "!SilentLogOff", 15: "!SaveData",
     16: "!SaveSingleDataInit", 17: "!FlushDataInitValueToDisk",
 }
-ANIM_CLASSES = {2: "CAniBrush", 7: "CAniOutput", 6: "CAniInput", 11: "CAniVisible"}
+ANIM_CLASSES = {1: "CAniBlink", 2: "CAniBrush", 7: "CAniOutput", 6: "CAniInput", 11: "CAniVisible"}
 
 
 def _editor_text(value):
@@ -402,6 +402,17 @@ def rebuild_5008(runtime_payload, ctx=None):
                     expr = ""
             entry = (_editor_text(expr) + _editor_text(off_text)
                      + _editor_text(on_text) + fields)
+        elif class_code == 1:      # CAniBlink
+            fields = c.take(20)
+            expr = _decode_expression(compiled, variables, functions)
+            if expr is None:
+                try:
+                    from mcgs_script import decompile_expression
+                    expr = decompile_expression(
+                        compiled, variables, functions, window_names)
+                except Exception:
+                    expr = ""
+            entry = _editor_text(expr) + fields
         elif class_code == 11:     # CAniVisible
             fields = c.take(4)
             expr = _decode_expression(compiled, variables, functions)
@@ -414,11 +425,16 @@ def rebuild_5008(runtime_payload, ctx=None):
                     expr = ""
             entry = _editor_text(expr) + fields
         else:                      # CAniInput
-            props = c.take(40)
-            var_id = struct.unpack_from("<i", props, 28)[0]
+            pre8 = c.take(8)
+            s1 = c.text()
+            s2 = c.text()
+            s3 = c.text()
+            tail20 = c.take(20)
+            var_id = struct.unpack_from("<i", tail20, 8)[0]
             expr = _variable_name(var_id, variables) or ""
-            entry = (_editor_text(expr) + props[:8]
-                     + _editor_text("") * 3 + props[20:40])
+            entry = (_editor_text(expr) + pre8
+                     + _editor_text(s1) + _editor_text(s2)
+                     + _editor_text(s3) + tail20)
         class_name = ANIM_CLASSES[class_code]
         class_version = 325.1 if class_code == 6 else 1.0
         animations.append(
@@ -443,7 +459,10 @@ def rebuild_5008(runtime_payload, ctx=None):
     props_head = pc.take(28)
     label2 = pc.text()
     props_tail = pc.take(24)
-    if pc.pos != len(props) and props[pc.pos:] != b"\x00\x00\x00\x00":
+    if props_tail[12:16] == b"\x01\x00\x00\x00" and props_tail[20:22] == b"VE":
+        vec_len = struct.unpack_from("<I", props_tail, 16)[0]
+        pc.take(vec_len - 4)
+    if pc.pos != len(props) and any(b != 0 for b in props[pc.pos:]):
         raise ValueError("0x5008 props blob has trailing bytes")
 
     linked = bool(version_flags & 0xFF000000)
@@ -501,7 +520,7 @@ def _load_fonts(objects_dir):
 def _load_variables(objects_dir):
     from pathlib import Path
     blob = next(Path(objects_dir).glob("*MCGS_DATACENTRE.bin")).read_bytes()
-    count = struct.unpack_from("<H", blob, 5)[0]
+    count = struct.unpack_from("<I", blob, 5)[0]
     c = _Cursor(blob, 17)
     variables = {}
     for _ in range(count):
@@ -524,13 +543,8 @@ def _load_variables(objects_dir):
                 c.take(40)
                 c.text()
         target_count = c.u32()
-        pointer = (kind != 0xFFFFFFFF
-                   and struct.unpack_from("<I", blob, record_start + 24)[0] == 1)
         for _ in range(target_count):
-            if pointer:
-                c.text()
-            else:
-                c.u32()
+            c.u32()
         variables[native_id] = name
     return variables
 
