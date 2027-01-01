@@ -498,9 +498,11 @@ def rebuild_5008(runtime_payload, ctx=None):
     props_head = pc.take(28)
     label2 = pc.text()
     props_tail = pc.take(24)
+    dropped_vec = False
     if props_tail[12:16] == b"\x01\x00\x00\x00" and props_tail[20:22] in (b"VE", b"VS"):
         vec_len = struct.unpack_from("<I", props_tail, 16)[0]
         pc.take(vec_len - 4)
+        dropped_vec = True
     if pc.pos != len(props) and any(b != 0 for b in props[pc.pos:]):
         raise ValueError("0x5008 props blob has trailing bytes")
 
@@ -525,7 +527,7 @@ def rebuild_5008(runtime_payload, ctx=None):
     out += _editor_text(label1)
     out += props_head
     out += _editor_text(label2)
-    out += props_tail[:16] + b"\x00\x00"
+    out += ((props_tail[:12] + b"\x00\x00\x00\x00") if dropped_vec else props_tail[:16]) + b"\x00\x00"
     out += colour + bytes([alignment]) + b"\x00\x00"
     out += _font_map(font_pairs, fonts)
     out += POST_SEGMENT
