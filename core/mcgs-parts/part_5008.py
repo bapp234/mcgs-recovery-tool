@@ -325,6 +325,8 @@ def _font_map(font_pairs, fonts):
         same_metrics = (logfont0[0:4] == logfont1[0:4]
                         and logfont0[16:20] == logfont1[16:20])
         entries = [(lang0, font0)] if same_metrics and font0 != font1 else pairs
+    if len(font_pairs) > 2:
+        entries = list(entries) + list(font_pairs[2:])
     out = struct.pack("<I", len(entries))
     for language, font_id in entries:
         logfont, face = _font_entry(font_id, fonts)

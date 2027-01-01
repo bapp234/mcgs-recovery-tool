@@ -19,8 +19,18 @@ Pure-runtime results:
 - MCGS_EXPIRY=0 / MCGS_PROJECTIDENTIFY -> parsed metadata only; the editor
   MCGSEXPIRY blob contains editor-side values not present in runtime.
 """
-import argparse, csv, json, struct
+import argparse, configparser, csv, json, re, struct
 from pathlib import Path
+
+FACE_LOCALIZED = {
+    "Microsoft YaHei": "微软雅黑",
+    "SimSun": "宋体",
+    "NSimSun": "新宋体",
+    "SimHei": "黑体",
+    "KaiTi": "楷体",
+    "FangSong": "仿宋",
+    "Microsoft JhengHei": "微軟正黑體",
+}
 
 class Cur:
     def __init__(self,b,p=0): self.b=b; self.p=p
@@ -95,21 +105,74 @@ EDITOR_DEFS=[
 ]
 LANG_ORDER=[d[0] for d in EDITOR_DEFS]
 
-def build_linguist(lang0,lang1,template=None,current_lang=0):
-    extra={}; defs=EDITOR_DEFS
+def parse_lan_setup(objects_dir):
+    """Read lan_setup.ini -> {lang_id: (name, font_inbuilt, scale_inbuilt, font, scale)}."""
+    ini = Path(objects_dir) / 'lan_setup.ini'
+    if not ini.is_file():
+        return {}
+    cp = configparser.ConfigParser()
+    try:
+        cp.read(ini, encoding='utf-8')
+    except Exception:
+        return {}
+    out = {}
+    for sec in cp.sections():
+        m = re.fullmatch(r'language(\d+)', sec.strip())
+        if not m:
+            continue
+        lid = int(m.group(1))
+        name = cp.get(sec, 'name', fallback=f'Language{lid}').strip().strip('"')
+        f_inbuilt = cp.get(sec, 'font_inbuilt', fallback='Times New Roman').strip().strip('"')
+        f_main = cp.get(sec, 'font', fallback='Times New Roman').strip().strip('"')
+        try:
+            s_inbuilt = int(cp.get(sec, 'scale_inbuilt', fallback='100').strip())
+        except ValueError:
+            s_inbuilt = 100
+        try:
+            s_main = int(cp.get(sec, 'scale', fallback='100').strip())
+        except ValueError:
+            s_main = 100
+        out[lid] = (
+            name or f'Language{lid}',
+            FACE_LOCALIZED.get(f_inbuilt, f_inbuilt),
+            s_inbuilt,
+            FACE_LOCALIZED.get(f_main, f_main),
+            s_main,
+        )
+    return out
+
+
+def build_linguist(lang0,lang1,template=None,current_lang=0,extra_langs=None,lan_setup=None):
+    extra={}; defs=list(EDITOR_DEFS)
     if template:
         _,_,extra,_=parse_linguist_template(template)
     m0,m1=dict(lang0),dict(lang1)
     if set(m0)!=set(m1): raise ValueError('language_0/1 id sets differ')
-    out=bytearray(struct.pack('<fIIIIIII',1.0,0,current_lang,2,0,1,12,0))
-    for idx,(lang,name,f1,a,f2,d) in enumerate(defs):
-        if idx: out+=struct.pack('<i',lang)
+    active_langs=[0,1]+sorted(extra_langs.keys()) if extra_langs else [0,1]
+    if extra_langs:
+        setup = lan_setup or {}
+        for lid in sorted(extra_langs.keys()):
+            if lid in setup:
+                lname, f_inb, s_inb, f_main, s_main = setup[lid]
+                defs.append((lid, lname, f_inb, (s_inb, -1), f_main, (s_main, -1)))
+            else:
+                defs.append((lid, f'Language{lid}', 'Times New Roman', (100, -1), 'Times New Roman', (100, -1)))
+    out=bytearray(struct.pack('<fIII',1.0,0,current_lang,len(active_langs)))
+    for lid in active_langs:
+        out+=struct.pack('<I',lid)
+    out+=struct.pack('<I',len(defs))
+    for lang,name,f1,a,f2,d in defs:
+        out+=struct.pack('<i',lang)
         out+=editor_text(name)+editor_text(f1)+struct.pack('<ii',*a)
         out+=editor_text(f2)+struct.pack('<ii',*d)
+    lang_order=[d[0] for d in defs]
+    extra_maps={lid:dict(rows) for lid,rows in (extra_langs or {}).items()}
     ids=[i for i,_ in lang0]
     out+=struct.pack('<I',len(ids))
     for i in ids:
         vals={0:m0[i],1:m1[i]}
+        for lid,emap in extra_maps.items():
+            vals[lid]=emap.get(i,m0[i])
         # Paired-sample layout: ids 0-324, 331-3068 and >=11246 carry all
         # 12 languages (extra values from template, else empty); ids
         # 325-330 and 10000-11245 carry only compiled languages 0/1.
@@ -119,10 +182,11 @@ def build_linguist(lang0,lang1,template=None,current_lang=0):
                 vals[lang]=extra.get(i,{}).get(lang,'')
             if i==10: vals.pop(1004,None)
         out+=struct.pack('<II',i,len(vals))
-        for lang in LANG_ORDER:
+        for lang in lang_order:
             if lang in vals:
                 out+=struct.pack('<i',lang)+editor_text(vals[lang])
-    out+=struct.pack('<I',2)
+    next_custom_id=max([2]+[lid+1 for lid in active_langs if 2<=lid<1000])
+    out+=struct.pack('<I',next_custom_id)
     return bytes(out)
 
 def parse_font(b):
@@ -215,9 +279,19 @@ def main():
     b1=find_opt('language_1.bin')
     l0=parse_runtime_language(b0) if b0 is not None else []
     l1=parse_runtime_language(b1) if b1 is not None else list(l0)
+    extra_langs={}
+    for p in sorted(src.glob('*language_*.bin')):
+        if '.raw.' in p.name or p.name.endswith('language_font.bin'):
+            continue
+        m=re.search(r'language_(\d+)\.bin$',p.name)
+        if m:
+            lid=int(m.group(1))
+            if lid>=2:
+                extra_langs[lid]=parse_runtime_language(p.read_bytes())
     tmpl=Path(a.linguist_template).read_bytes() if a.linguist_template else None
     current_lang=parse_current_language(src)
-    (out/'MCGSLINGUIST.bin').write_bytes(build_linguist(l0,l1,tmpl,current_lang=current_lang))
+    lan_setup=parse_lan_setup(src)
+    (out/'MCGSLINGUIST.bin').write_bytes(build_linguist(l0,l1,tmpl,current_lang=current_lang,extra_langs=extra_langs or None,lan_setup=lan_setup))
     groups,users=parse_groupuser(find('MCGS_GROUPUSER.bin'),
                                  keep_password_hash=a.keep_password_hash)
     (out/'SecurityGroup.json').write_text(json.dumps(groups,ensure_ascii=False,indent=2),encoding='utf-8')
@@ -231,7 +305,7 @@ def main():
     meta=dict(version=ver,current_language=current_lang,
               expiry_runtime=bexp.hex() if bexp else '',
               project_identify=parse_identify(bid) if bid else {},
-              language_entries=len(l0),groups=len(groups),users=len(users))
+              language_entries=len(l0),languages=2+len(extra_langs),groups=len(groups),users=len(users))
     (out/'meta.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
     print(json.dumps(meta,ensure_ascii=False))
 

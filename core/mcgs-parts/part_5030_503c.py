@@ -106,6 +106,8 @@ def _font_map_full(fpairs, fonts):
             entries = list(fpairs[:2])
     else:
         entries = list(fpairs)
+    if len(fpairs) > 2:
+        entries = list(entries) + list(fpairs[2:])
     out = struct.pack("<I", len(entries))
     for lang, fid in entries:
         lf, face = _font_entry(fid, fonts)
