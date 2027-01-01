@@ -290,24 +290,15 @@ def build_trailer(win, ctx=None):
             and struct.unpack_from("<I", rest, len(rest) - 4)[0]
             == len(win["controls"])):
         rest = rest[:-5] + b"\x01\x04\x00\x00\x00"
-    ev_bytes = b"\x00\x00"
-    win_events_rt = win.get("win_events_rt")
-    if win_events_rt:
-        from part_5030_503c import parse_rt_event_array, _Cursor as _EvCursor
-        ec = _EvCursor(win_events_rt, 0)
-        ev_cnt = ec.u32()
-        ev_flag0 = ec.u32()
-        ctx = ctx or {}
-        ev_bytes = parse_rt_event_array(
-            ec, ev_cnt, ev_flag0,
-            variables=ctx.get("variables"),
-            functions=ctx.get("functions"),
-            window_names=ctx.get("window_names"),
-        )
+    # Note: runtime window-level CEventDispatch (KeyDown/KeyUp, win["win_events_rt"])
+    # does NOT sit before the 06 00 version marker (McgsPro reads the u16 at
+    # rest+0 as a 2-byte-entry count and mis-reads CEventDispatch into footer[4:],
+    # crashing project load). Keep the verified 00 00 06 00 trailer until the exact
+    # editor CDBWndUser event-array slot is verified against a ground-truth .MCP.
     tail = (editor_text(s1) + editor_text(s2) + struct.pack("<I", period)
             + editor_text(s3) + b"\x00" * 12
             + editor_text("") * 3 + rest
-            + ev_bytes + b"\x06\x00" + win["footer"][4:]
+            + b"\x00\x00\x06\x00" + win["footer"][4:]
             + b"\x00" * 4)
     core += tail
     # Second trailer blob ("password"): editor stores either nothing
