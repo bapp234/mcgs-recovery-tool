@@ -400,17 +400,32 @@ def convert_data_table(payload, fonts=None):
     out += struct.pack("<I", word) + editor_text(query4)
     out += struct.pack("<7I", *words)
     rest = payload[c.pos:]
-    if len(rest) != 194:
-        raise UnsupportedMisc(f"0x5033 tail is {len(rest)} bytes, schema expects 194")
-    # color + font descriptor + font descriptor + 148-byte trailer
-    out += rest[:4]
-    for off in (4, 25):
-        match = FONT_DESCRIPTOR.match(rest, off)
-        if not match:
-            raise UnsupportedMisc(f"0x5033 font descriptor missing at tail+{off}")
-        font_id = struct.unpack("<I", match.group(1))[0]
-        out += editor_font_map(font_id, fonts)
-    trailer = rest[46:]
+    if len(rest) == 194:
+        # color + 2-lang font descriptor + 2-lang font descriptor + 148-byte trailer
+        out += rest[:4]
+        for off in (4, 25):
+            match = FONT_DESCRIPTOR.match(rest, off)
+            if not match:
+                raise UnsupportedMisc(f"0x5033 font descriptor missing at tail+{off}")
+            font_id = struct.unpack("<I", match.group(1))[0]
+            out += editor_font_map(font_id, fonts)
+        trailer = rest[46:]
+    else:
+        # Multi-language (1..8 langs) font descriptors: u8(0) + u32(n) + n*(lang, fid)
+        out += rest[:4]
+        p = 4
+        for _ in range(2):
+            if p + 5 > len(rest) or rest[p] != 0:
+                raise UnsupportedMisc(f"0x5033 font descriptor missing at tail+{p} (tail={len(rest)}B)")
+            n_langs = struct.unpack_from("<I", rest, p + 1)[0]
+            if not (1 <= n_langs <= 8) or p + 5 + 8 * n_langs > len(rest):
+                raise UnsupportedMisc(f"0x5033 tail is {len(rest)} bytes, schema expects 194")
+            font_id = struct.unpack_from("<I", rest, p + 9)[0]
+            out += editor_font_map(font_id, fonts)
+            p += 5 + 8 * n_langs
+        trailer = rest[p:]
+        if len(trailer) != 148:
+            raise UnsupportedMisc(f"0x5033 trailer is {len(trailer)} bytes (tail={len(rest)}B), expected 148")
     if trailer[-48:-40] != b"\x00" * 8 or trailer[-4:] != b"\x00" * 4:
         raise UnsupportedMisc("0x5033 trailer zero runs differ from schema")
     # drop the 8 runtime-only zeros and the final runtime-only zero word

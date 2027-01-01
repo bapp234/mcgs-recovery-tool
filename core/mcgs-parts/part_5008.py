@@ -152,7 +152,7 @@ FUNCTION_NAMES = {
     13: "!GetCurrentUser", 14: "!SilentLogOff", 15: "!SaveData",
     16: "!SaveSingleDataInit", 17: "!FlushDataInitValueToDisk",
 }
-ANIM_CLASSES = {1: "CAniBlink", 2: "CAniBrush", 7: "CAniOutput", 6: "CAniInput", 11: "CAniVisible"}
+ANIM_CLASSES = {1: "CAniBlink", 2: "CAniBrush", 7: "CAniOutput", 6: "CAniInput", 9: "CAniSize", 11: "CAniVisible"}
 
 
 def _editor_text(value):
@@ -413,6 +413,17 @@ def rebuild_5008(runtime_payload, ctx=None):
                 except Exception:
                     expr = ""
             entry = _editor_text(expr) + fields
+        elif class_code == 9:      # CAniSize
+            fields = c.take(24)
+            expr = _decode_expression(compiled, variables, functions)
+            if expr is None:
+                try:
+                    from mcgs_script import decompile_expression
+                    expr = decompile_expression(
+                        compiled, variables, functions, window_names)
+                except Exception:
+                    expr = ""
+            entry = _editor_text(expr) + fields
         elif class_code == 11:     # CAniVisible
             fields = c.take(4)
             expr = _decode_expression(compiled, variables, functions)
@@ -459,7 +470,7 @@ def rebuild_5008(runtime_payload, ctx=None):
     props_head = pc.take(28)
     label2 = pc.text()
     props_tail = pc.take(24)
-    if props_tail[12:16] == b"\x01\x00\x00\x00" and props_tail[20:22] == b"VE":
+    if props_tail[12:16] == b"\x01\x00\x00\x00" and props_tail[20:22] in (b"VE", b"VS"):
         vec_len = struct.unpack_from("<I", props_tail, 16)[0]
         pc.take(vec_len - 4)
     if pc.pos != len(props) and any(b != 0 for b in props[pc.pos:]):

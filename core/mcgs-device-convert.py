@@ -25,6 +25,7 @@ instead of being silently approximated.
 """
 import base64
 import hashlib
+import json
 import struct
 import sys
 from pathlib import Path
@@ -361,12 +362,125 @@ def _try_parse_v20k_channel_table_blob(raw_blob, ch_count):
     return None
 
 
+MODBUS_AREA = {0: "1", 1: "0", 2: "3", 3: "4"}
+MODBUS_TYPE_SUFFIX = {
+    20: "",
+    64: "",
+    80: "BUB",
+    81: "BB",
+    82: "BD",
+    83: "WUB",
+    84: "WB",
+    85: "WD",
+    86: "DUB",
+    87: "DB",
+    88: "DD",
+    89: "DF",
+    90: "STR",
+}
+
+
+def _try_parse_omron_nj_blob(raw_blob, ch_count):
+    """Family E: Omron NJ tag-based driver blob (ver=20001 / 0x4e21, multi-string records)."""
+    if len(raw_blob) < 26:
+        return None
+    payload = raw_blob[4:]
+    ver = struct.unpack_from("<H", payload, 0)[0]
+    if ver != 20001:
+        return None
+    if struct.unpack_from("<I", payload, 18)[0] != ch_count:
+        return None
+    p = 22
+    displays = []
+    for _ in range(ch_count):
+        if p + 12 > len(payload):
+            return None
+        access = struct.unpack_from("<I", payload, p)[0]
+        if access not in (0, 1, 2):
+            return None
+        p += 12
+        s0 = None
+        for si in range(4):
+            if p + 4 > len(payload):
+                return None
+            slen = struct.unpack_from("<I", payload, p)[0]
+            p += 4
+            if slen > 512 or p + slen > len(payload):
+                return None
+            sraw = payload[p:p + slen]
+            p += slen
+            if si == 0:
+                for enc in ("gbk", "utf-8"):
+                    try:
+                        s0 = sraw.decode(enc)
+                        break
+                    except UnicodeDecodeError:
+                        pass
+                if s0 is None:
+                    return None
+        if p + 24 > len(payload):
+            return None
+        p += 20
+        s4len = struct.unpack_from("<I", payload, p)[0]
+        p += 4
+        if s4len > 512 or p + s4len > len(payload):
+            return None
+        p += s4len
+        displays.append(s0)
+    if p != len(payload):
+        return None
+    return ver, displays
+
+
+def _try_parse_modbus_32b_blob(raw_blob, ch_count):
+    """Family F: Standard ModbusRTU / ModbusTCP-Slave 32-byte-per-channel blob.
+
+    Layout: u32 cfg_len (20 for ModbusRTU, 32 for ModbusTCP Slave), u32 cfg_ver (2000..2003),
+    cfg body, then at offset cfg_len+12: u32=2000 (0x07d0), u32=ch_count, ch_count * 32B records.
+    """
+    if len(raw_blob) < 24:
+        return None
+    payload = raw_blob[4:]
+    cfg_len, cfg_ver = struct.unpack_from("<2I", payload, 0)
+    if cfg_ver not in (2000, 2001, 2002, 2003) or cfg_len not in (20, 24, 28, 32, 36, 40):
+        return None
+    tbl_off = cfg_len + 12
+    if tbl_off + 8 + ch_count * 32 != len(payload):
+        return None
+    magic, cnt = struct.unpack_from("<2I", payload, tbl_off)
+    if magic != 2000 or cnt != ch_count:
+        return None
+    displays = []
+    rec_base = tbl_off + 8
+    for i in range(ch_count):
+        _z, area_idx, addr, type_code, bit_or_len, _rcnt, access, _flag = struct.unpack_from(
+            "<8I", payload, rec_base + i * 32
+        )
+        area = MODBUS_AREA.get(area_idx)
+        acc = ACCESS.get(access)
+        if area is None or acc is None:
+            return None
+        if type_code in MODBUS_TYPE_SUFFIX:
+            tsuf = MODBUS_TYPE_SUFFIX[type_code]
+        elif 100 <= type_code <= 115:
+            tsuf = f"BT{type_code - 100:02d}"
+        else:
+            return None
+        disp = f"{acc}{area}{tsuf}{addr:04d}"
+        if type_code == 90 and bit_or_len > 0:
+            disp += f"_{bit_or_len}"
+        displays.append(disp)
+    return cfg_ver, displays
+
+
 def _parse_driver_blob(raw_blob, ch_count, driver_name):
     for fn in (
         _try_parse_register_table_blob,
         _try_parse_codesys_freetag_blob,
         _try_parse_opcua_blob,
         _try_parse_v20k_channel_table_blob,
+        _try_parse_omron_nj_blob,
+        _try_parse_modbus_32b_blob,
     ):
         res = fn(raw_blob, ch_count)
         if res is not None:
@@ -415,30 +529,12 @@ def _emit_driver_needed(driver, driver_path, seen):
         print(f"DRIVER_NEEDED: {ui}|{driver}|{driver_path}")
 
 
-def convert_device(runtime, objdata):
-    needed_seen = set()
-    try:
-        return _convert_device_exact(runtime, objdata, needed_seen)
-    except (ValueError, IndexError, KeyError, struct.error, UnicodeError) as exc:
-        info = _summarize_dev_header(runtime)
-        if info:
-            parent_name, driver, driver_path, ch = info
-            _emit_driver_needed(driver, driver_path, needed_seen)
-            print(
-                f"CẢNH BÁO: driver thiết bị '{driver}' ({parent_name}, {ch} kênh, "
-                f"{driver_path}) chưa hỗ trợ dịch ngược tự động ({exc}) — tạm để "
-                "cửa sổ thiết bị trống để khôi phục trọn vẹn cửa sổ/biến/chiến lược "
-                "(thêm lại driver thủ công trong McgsPro)."
-            )
-        else:
-            print(
-                f"CẢNH BÁO: cấu trúc MCGS_DEV không tương thích bộ dịch ngược tự động "
-                f"({exc}) — tạm để cửa sổ thiết bị trống để khôi phục phần còn lại."
-            )
-        return bytes(DOC_HEADER + b"\x00\x00")
+def _emit_device_summary(entry):
+    print("DEVICE_SUMMARY: " + json.dumps(entry, ensure_ascii=False))
 
 
-def _convert_cdevdll(c, names, mfc, is_child, needed_seen):
+def _parse_cdevdll_runtime(c, needed_seen):
+    """Phase 1: read a CDevDll block cleanly from runtime cursor and attempt blob parse."""
     name = c.text()
     driver = c.text()
     flag_a = c.u32()
@@ -455,28 +551,92 @@ def _convert_cdevdll(c, names, mfc, is_child, needed_seen):
         channels.append(rec)
     blob_len = c.u32()
     raw_blob = struct.pack("<I", blob_len) + c.take(blob_len)
-    config_word, displays = _parse_driver_blob(raw_blob, ch_count, driver)
+    error = None
+    config_word = None
+    displays = None
+    try:
+        config_word, displays = _parse_driver_blob(raw_blob, ch_count, driver)
+    except (ValueError, IndexError, KeyError, struct.error, UnicodeError) as exc:
+        error = str(exc)
+    return {
+        "name": name,
+        "driver": driver,
+        "flag_a": flag_a,
+        "driver_path": driver_path,
+        "poll_ms": poll_ms,
+        "enabled": enabled,
+        "special_var": special_var,
+        "special_kind": special_kind,
+        "ch_count": ch_count,
+        "channels": channels,
+        "raw_blob": raw_blob,
+        "config_word": config_word,
+        "displays": displays,
+        "error": error,
+    }
 
+
+def _emit_cdevdll(item, names, mfc, is_child):
     out = bytearray()
     out += mfc.write_class("CDevDll")
     mfc.write_object()
-    out += etext(name) + etext(driver)
+    out += etext(item["name"]) + etext(item["driver"])
     if is_child:
-        out += struct.pack("<IIIII", flag_a, 1, 4, 0, 0)
+        out += struct.pack("<IIIII", item["flag_a"], 1, 4, 0, 0)
     else:
-        out += struct.pack("<IIIII", flag_a, 0, 0, 0, 0)
-    out += etext(driver_path) + struct.pack("<IBI", poll_ms, enabled, config_word)
+        out += struct.pack("<IIIII", item["flag_a"], 0, 0, 0, 0)
+    out += etext(item["driver_path"]) + struct.pack(
+        "<IBI", item["poll_ms"], item["enabled"], item["config_word"]
+    )
 
+    special_var = item["special_var"]
     special_name = names.get(special_var, "") if special_var >= 0 else ""
     out += etext("通讯状态") + etext(special_name) + etext("") + etext("")
-    out += struct.pack("<iIiIBI", special_var, special_kind, -1, 1, 0, ch_count)
+    out += struct.pack(
+        "<iIiIBI", special_var, item["special_kind"], -1, 1, 0, item["ch_count"]
+    )
 
-    for (var_id, kind, deal), display in zip(channels, displays):
+    for (var_id, kind, deal), display in zip(item["channels"], item["displays"]):
         variable = names.get(var_id, "") if var_id >= 0 else ""
         out += _editor_channel(display, variable, var_id, kind, deal, mfc)
 
-    out += raw_blob
+    out += item["raw_blob"]
     return bytes(out)
+
+
+def convert_device(runtime, objdata):
+    needed_seen = set()
+    try:
+        return _convert_device_exact(runtime, objdata, needed_seen)
+    except (ValueError, IndexError, KeyError, struct.error, UnicodeError) as exc:
+        info = _summarize_dev_header(runtime)
+        if info:
+            parent_name, driver, driver_path, ch = info
+            _emit_driver_needed(driver, driver_path, needed_seen)
+            _emit_device_summary({
+                "parent": parent_name,
+                "kind": "unknown",
+                "name": "",
+                "driver": driver,
+                "ui": driver_path.replace("/", "\\").rsplit("\\", 1)[-1],
+                "path": driver_path,
+                "channels": ch,
+                "conn": "",
+                "status": "skipped",
+                "reason": str(exc),
+            })
+            print(
+                f"CẢNH BÁO: driver thiết bị '{driver}' ({parent_name}, {ch} kênh, "
+                f"{driver_path}) chưa hỗ trợ dịch ngược tự động ({exc}) — tạm để "
+                "cửa sổ thiết bị trống để khôi phục trọn vẹn cửa sổ/biến/chiến lược "
+                "(thêm lại driver thủ công trong McgsPro)."
+            )
+        else:
+            print(
+                f"CẢNH BÁO: cấu trúc MCGS_DEV không tương thích bộ dịch ngược tự động "
+                f"({exc}) — tạm để cửa sổ thiết bị trống để khôi phục phần còn lại."
+            )
+        return bytes(DOC_HEADER + b"\x00\x00")
 
 
 def _convert_device_exact(runtime, objdata, needed_seen=None):
@@ -491,10 +651,8 @@ def _convert_device_exact(runtime, objdata, needed_seen=None):
     if device_count == 0:
         return bytes(DOC_HEADER + b"\x00\x00")
 
-    mfc = MfcArchive()
-    out = bytearray(DOC_HEADER)
-    out += struct.pack("<H", device_count)
-
+    # Phase 1: parse all top-level devices cleanly without touching MfcArchive.
+    parsed = []
     for _ in range(device_count):
         dev_type = c.u32()
         if dev_type == 0x1D:               # CDevHalTcpip parent
@@ -502,37 +660,169 @@ def _convert_device_exact(runtime, objdata, needed_seen=None):
             parent_display = c.text()
             parent_flag = c.u32()
             child_count = c.u32()
-            out += mfc.write_class("CDevHalTcpip")
-            mfc.write_object()
-            out += etext(parent_name) + etext(parent_display)
-            out += struct.pack("<IIII", parent_flag, 0, 4, 0) + b"\x00\x00"
-            out += struct.pack("<H", child_count)
+            children = []
             for _ in range(child_count):
                 child_type = c.u32()
                 if child_type != 0x1E:
                     raise ValueError(f"unsupported child device type {child_type:#x} at {c.pos - 4}")
-                out += _convert_cdevdll(c, names, mfc, is_child=True, needed_seen=needed_seen)
-            out += b"\x00" * 6
+                children.append(_parse_cdevdll_runtime(c, needed_seen))
             ip1, ip2 = c.text(), c.text()
             fixed = c.take(12)
             tail_zero = c.u32()
-            out += etext(ip1) + etext(ip2) + fixed + struct.pack("<I", tail_zero)
+            parsed.append({
+                "type": 0x1D,
+                "parent_name": parent_name,
+                "parent_display": parent_display,
+                "parent_flag": parent_flag,
+                "children": children,
+                "ip1": ip1,
+                "ip2": ip2,
+                "fixed": fixed,
+                "tail_zero": tail_zero,
+            })
         elif dev_type == 0x1C:             # CDevHalComm serial parent
             parent_name = c.text()
             parent_display = c.text()
             parent_flag = c.u32()
             child_count = c.u32()
-            out += mfc.write_class("CDevHalComm")
-            mfc.write_object()
-            out += etext(parent_name) + etext(parent_display)
-            out += struct.pack("<IIII", parent_flag, 0, 4, 0) + b"\x00\x00"
-            out += struct.pack("<H", child_count)
+            children = []
             for _ in range(child_count):
                 child_type = c.u32()
                 if child_type != 0x1E:
                     raise ValueError(f"unsupported child device type {child_type:#x} at {c.pos - 4}")
-                out += _convert_cdevdll(c, names, mfc, is_child=True, needed_seen=needed_seen)
-            rt0, rt1, rt2, rt3, rt4 = struct.unpack("<5I", c.take(20))
+                children.append(_parse_cdevdll_runtime(c, needed_seen))
+            rt_vals = struct.unpack("<5I", c.take(20))
+            parsed.append({
+                "type": 0x1C,
+                "parent_name": parent_name,
+                "parent_display": parent_display,
+                "parent_flag": parent_flag,
+                "children": children,
+                "rt_vals": rt_vals,
+            })
+        elif dev_type == 0x29:             # Standalone CDevDll
+            parsed.append({
+                "type": 0x29,
+                "item": _parse_cdevdll_runtime(c, needed_seen),
+            })
+        else:
+            raise ValueError(f"unsupported top-level device type {dev_type:#x} at {c.pos - 4}")
+
+    if c.pos != len(runtime):
+        raise ValueError(f"unconsumed trailing bytes: {c.pos}/{len(runtime)}")
+
+    # Emit full device summary + isolate any unsupported child/device without
+    # discarding already-valid devices or corrupting MfcArchive IDs.
+    kept = []
+    for dev in parsed:
+        dt = dev["type"]
+        if dt in (0x1D, 0x1C):
+            conn = f"{dev['ip1']} -> {dev['ip2']}" if dt == 0x1D else f"COM{dev['rt_vals'][0]}"
+            kind_lbl = "TCP/IP" if dt == 0x1D else "Serial"
+            ok_children = []
+            for ch in dev["children"]:
+                ui = ch["driver_path"].replace("/", "\\").rsplit("\\", 1)[-1]
+                if ch["error"] is None:
+                    ok_children.append(ch)
+                    _emit_device_summary({
+                        "parent": dev["parent_name"],
+                        "kind": kind_lbl,
+                        "name": ch["name"],
+                        "driver": ch["driver"],
+                        "ui": ui,
+                        "path": ch["driver_path"],
+                        "channels": ch["ch_count"],
+                        "conn": conn,
+                        "status": "ok",
+                        "reason": "",
+                    })
+                else:
+                    _emit_device_summary({
+                        "parent": dev["parent_name"],
+                        "kind": kind_lbl,
+                        "name": ch["name"],
+                        "driver": ch["driver"],
+                        "ui": ui,
+                        "path": ch["driver_path"],
+                        "channels": ch["ch_count"],
+                        "conn": conn,
+                        "status": "skipped",
+                        "reason": ch["error"],
+                    })
+                    print(
+                        f"CẢNH BÁO: bỏ qua riêng thiết bị '{ch['name']}' (driver '{ch['driver']}', "
+                        f"file {ui}, {ch['ch_count']} kênh, {dev['parent_name']} [{conn}]) vì chưa hỗ trợ "
+                        f"blob ({ch['error']}) — các thiết bị khác vẫn được giữ nguyên."
+                    )
+            if ok_children or not dev["children"]:
+                dev_copy = dict(dev)
+                dev_copy["children"] = ok_children
+                kept.append(dev_copy)
+        else:
+            ch = dev["item"]
+            ui = ch["driver_path"].replace("/", "\\").rsplit("\\", 1)[-1]
+            if ch["error"] is None:
+                kept.append(dev)
+                _emit_device_summary({
+                    "parent": "(độc lập)",
+                    "kind": "Standalone",
+                    "name": ch["name"],
+                    "driver": ch["driver"],
+                    "ui": ui,
+                    "path": ch["driver_path"],
+                    "channels": ch["ch_count"],
+                    "conn": "",
+                    "status": "ok",
+                    "reason": "",
+                })
+            else:
+                _emit_device_summary({
+                    "parent": "(độc lập)",
+                    "kind": "Standalone",
+                    "name": ch["name"],
+                    "driver": ch["driver"],
+                    "ui": ui,
+                    "path": ch["driver_path"],
+                    "channels": ch["ch_count"],
+                    "conn": "",
+                    "status": "skipped",
+                    "reason": ch["error"],
+                })
+                print(
+                    f"CẢNH BÁO: bỏ qua riêng thiết bị độc lập '{ch['name']}' (driver '{ch['driver']}', "
+                    f"file {ui}, {ch['ch_count']} kênh) vì chưa hỗ trợ blob ({ch['error']}) — "
+                    "các thiết bị khác vẫn được giữ nguyên."
+                )
+
+    if not kept:
+        return bytes(DOC_HEADER + b"\x00\x00")
+
+    # Phase 2: emit only valid devices into a clean MfcArchive.
+    mfc = MfcArchive()
+    out = bytearray(DOC_HEADER)
+    out += struct.pack("<H", len(kept))
+
+    for dev in kept:
+        dt = dev["type"]
+        if dt == 0x1D:
+            out += mfc.write_class("CDevHalTcpip")
+            mfc.write_object()
+            out += etext(dev["parent_name"]) + etext(dev["parent_display"])
+            out += struct.pack("<IIII", dev["parent_flag"], 0, 4, 0) + b"\x00\x00"
+            out += struct.pack("<H", len(dev["children"]))
+            for ch in dev["children"]:
+                out += _emit_cdevdll(ch, names, mfc, is_child=True)
+            out += b"\x00" * 6
+            out += etext(dev["ip1"]) + etext(dev["ip2"]) + dev["fixed"] + struct.pack("<I", dev["tail_zero"])
+        elif dt == 0x1C:
+            out += mfc.write_class("CDevHalComm")
+            mfc.write_object()
+            out += etext(dev["parent_name"]) + etext(dev["parent_display"])
+            out += struct.pack("<IIII", dev["parent_flag"], 0, 4, 0) + b"\x00\x00"
+            out += struct.pack("<H", len(dev["children"]))
+            for ch in dev["children"]:
+                out += _emit_cdevdll(ch, names, mfc, is_child=True)
+            rt0, rt1, rt2, rt3, rt4 = dev["rt_vals"]
             out += b"\x00" * 10
             out += struct.pack(
                 "<16I",
@@ -540,13 +830,9 @@ def _convert_device_exact(runtime, objdata, needed_seen=None):
                 0, 0, 1, 0, 0, 0, 0, 3, 60, 0,
             )
             out += etext("") + struct.pack("<i", -1)
-        elif dev_type == 0x29:             # Standalone CDevDll
-            out += _convert_cdevdll(c, names, mfc, is_child=False, needed_seen=needed_seen)
-        else:
-            raise ValueError(f"unsupported top-level device type {dev_type:#x} at {c.pos - 4}")
+        elif dt == 0x29:
+            out += _emit_cdevdll(dev["item"], names, mfc, is_child=False)
 
-    if c.pos != len(runtime):
-        raise ValueError(f"unconsumed trailing bytes: {c.pos}/{len(runtime)}")
     return bytes(out)
 
 

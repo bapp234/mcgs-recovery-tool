@@ -410,28 +410,69 @@ def parse_502a(payload):
         raise ValueError("0x502a first image/text record not found")
     head = payload[head_start:first]
     pos = first
-    record_count = 2 * states if has_images else states
-    records, markers = [], []
-    for k in range(record_count):
-        pos, record = _parse_502a_record(payload, pos)
-        records.append(record)
-        if k < record_count - 1:
-            sep_words = None
-            for m in range(1, 8):
-                if _is_502a_record_at(payload, pos + 4 * m):
-                    sep_words = struct.unpack_from(f"<{m}I", payload, pos)
-                    pos += 4 * m
+    def _parse_502a_records_fixed(start_pos):
+        p = start_pos
+        record_count = 2 * states if has_images else states
+        recs, mks = [], []
+        for k in range(record_count):
+            p, record = _parse_502a_record(payload, p)
+            recs.append(record)
+            if k < record_count - 1:
+                sep_words = None
+                for m in range(1, 8):
+                    if _is_502a_record_at(payload, p + 4 * m):
+                        sep_words = struct.unpack_from(f"<{m}I", payload, p)
+                        p += 4 * m
+                        break
+                if sep_words is None:
+                    count = 2 if (has_images and k == states - 1) else 1
+                    sep_words = struct.unpack_from(f"<{count}I", payload, p)
+                    p += 4 * count
+                mks.append(sep_words)
+        ma, mb = struct.unpack_from("<2I", payload, p)
+        var, p = _text_at(payload, p + 8)
+        trest = payload[p:]
+        if len(trest) != 24:
+            raise ValueError(f"0x502a unknown tail length {len(trest)}")
+        return recs, mks, ma, mb, var, trest
+
+    def _parse_502a_records_dynamic(start_pos):
+        p = start_pos
+        recs, mks = [], []
+        while _is_502a_record_at(payload, p):
+            p, record = _parse_502a_record(payload, p)
+            recs.append(record)
+            found_next = False
+            for m in range(1, 10):
+                if _is_502a_record_at(payload, p + 4 * m):
+                    mks.append(struct.unpack_from(f"<{m}I", payload, p))
+                    p += 4 * m
+                    found_next = True
                     break
-            if sep_words is None:
-                count = 2 if (has_images and k == states - 1) else 1
-                sep_words = struct.unpack_from(f"<{count}I", payload, pos)
-                pos += 4 * count
-            markers.append(sep_words)
-    mode_a, mode_b = struct.unpack_from("<2I", payload, pos)
-    variable, pos = _text_at(payload, pos + 8)
-    tail_rest = payload[pos:]                   # index word + 20 zeros
-    if len(tail_rest) != 24:
-        raise ValueError(f"0x502a unknown tail length {len(tail_rest)}")
+            if not found_next:
+                break
+        if not recs:
+            raise ValueError("0x502a dynamic parse found 0 records")
+        # Try 0..5 trailing separator words after last record before (mode_a, mode_b, variable, 24B)
+        for tm in range(0, 6):
+            tp = p + 4 * tm
+            if tp + 12 + 24 > len(payload):
+                continue
+            try:
+                ma, mb = struct.unpack_from("<2I", payload, tp)
+                var, vp = _text_at(payload, tp + 8)
+            except (ValueError, UnicodeDecodeError, struct.error):
+                continue
+            if vp + 24 == len(payload) and all(ch.isprintable() for ch in var):
+                if tm > 0:
+                    mks.append(struct.unpack_from(f"<{tm}I", payload, p))
+                return recs, mks, ma, mb, var, payload[vp:]
+        raise ValueError(f"0x502a dynamic tail mismatch at {p}/{len(payload)}")
+
+    try:
+        records, markers, mode_a, mode_b, variable, tail_rest = _parse_502a_records_fixed(pos)
+    except (ValueError, UnicodeDecodeError, struct.error):
+        records, markers, mode_a, mode_b, variable, tail_rest = _parse_502a_records_dynamic(pos)
     return dict(common=c, metadata_id=metadata_id, states=states,
                 thresholds=thresholds, head=head, records=records,
                 markers=markers, mode=(mode_a, mode_b), variable=variable,

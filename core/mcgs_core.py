@@ -660,6 +660,7 @@ def recover(root, out_mcp, report, replace_plugins=False,
                                     env=dict(os.environ, PYTHONUTF8="1",
                                              PYTHONIOENCODING="utf-8"),
                                     creationflags=NO_WINDOW)
+            device_summaries = []
             for line in proc.stdout:
                 line = line.rstrip()
                 m = re.match(r"MCGS_PLUGIN_REPLACE replaced=(\d+) "
@@ -667,9 +668,33 @@ def recover(root, out_mcp, report, replace_plugins=False,
                 if m:
                     plugin_replaced, plugin_kept = int(m.group(1)), int(m.group(2))
                     continue
+                if line.startswith("DEVICE_SUMMARY: "):
+                    try:
+                        item = json.loads(line[len("DEVICE_SUMMARY: "):])
+                        device_summaries.append(item)
+                        st = "OK" if item.get("status") == "ok" else "CẦN THÊM TAY"
+                        conn = f" [{item['conn']}]" if item.get("conn") else ""
+                        log(f"[Thiết bị] {item.get('parent','')} -> {item.get('name','')} | "
+                            f"Driver: {item.get('driver','')} ({item.get('ui','')}) | "
+                            f"{item.get('channels',0)} kênh{conn} | {st}")
+                    except Exception:
+                        pass
+                    continue
                 log(line)
             if proc.wait() != 0:
                 raise SystemExit("Pipeline dịch ngược thất bại, xem log ở trên")
+        if device_summaries:
+            extra.append("")
+            extra.append("## Danh sách Thiết bị & Driver PLC trong project")
+            extra.append("")
+            extra.append("| Thiết bị cha | Thiết bị | Driver | File `.ui` | Kết nối | Kênh | Trạng thái |")
+            extra.append("| :--- | :--- | :--- | :--- | :--- | ---: | :--- |")
+            for d in device_summaries:
+                st = "Đã khôi phục" if d.get("status") == "ok" else f"Cần thêm thủ công ({d.get('reason','')})"
+                extra.append(
+                    f"| {d.get('parent','')} | {d.get('name','')} | {d.get('driver','')} | "
+                    f"`{d.get('ui','')}` | {d.get('conn','')} | {d.get('channels',0)} | {st} |"
+                )
         extra.append("- Nguồn: dịch ngược runtime (không có #BKCompreProj.bin).")
         if reset_password:
             extra.append(
