@@ -591,11 +591,24 @@ def _is_5028_state_at(payload, pos):
     return bool(layer) and layer.isprintable() and _u32(payload, pos + 24 + nlen) == 0
 
 
-def parse_5028_runtime(payload):
+def parse_5028_runtime(payload, var_names=None, functions=None, window_names=None):
     """Head words + state blocks + tail (see module doc)."""
     d = _parse_common(payload)
     c = d["cursor"]
     d["meta16"] = c.take(16)
+    ev_cnt = struct.unpack_from("<H", d["meta16"], 8)[0]
+    d["event_metadata"] = None
+    if ev_cnt > 0:
+        from part_5030_503c import parse_rt_event_dispatches, _Cursor as _EvCursor
+        ev_flag0 = struct.unpack_from("<I", d["meta16"], 12)[0]
+        ev_cur = _EvCursor(payload, c.pos)
+        d["event_metadata"] = parse_rt_event_dispatches(
+            ev_cur, ev_cnt, ev_flag0, var_names, functions, window_names
+        )
+        c.pos = ev_cur.pos
+        anim_cnt = c.u32()
+        if anim_cnt != 0:
+            raise ValueError(f"0x5028 unexpected anim_cnt={anim_cnt} after events")
     head_start = c.pos
     states = []
     # Head ends at the first state tag; states then follow back to back,
@@ -717,7 +730,7 @@ def _5028_tail_ed(tail, var_names=None, functions=None, window_names=None):
 
 def rebuild_5028(payload, fonts=None, var_names=None,
                  functions=None, window_names=None):
-    d = parse_5028_runtime(payload)
+    d = parse_5028_runtime(payload, var_names, functions, window_names)
     rect = d["rpb"][:16]
     out = _common_prefix(VERSION_FLOAT_5028, d["flag"], d["ext"], d["rpb"], d["base"])
     # Metadata envelope is the universal write_count(12) + 00 00 +
@@ -725,7 +738,10 @@ def rebuild_5028(payload, fonts=None, var_names=None,
     # Emitting u32(12) + full meta16 (20 bytes) shifted every following
     # field by 6 bytes and made McgsPro report 数据读取失败 for every
     # 0x5028 control.
-    out += editor_text(d["name"]) + write_count(12) + b"\x00\x00" + d["meta16"][:10]
+    if d["event_metadata"] is not None:
+        out += editor_text(d["name"]) + d["event_metadata"]
+    else:
+        out += editor_text(d["name"]) + write_count(12) + b"\x00\x00" + d["meta16"][:10]
     out += d["head"]
     for state in d["states"]:
         out += _5028_state_ed(state, rect, fonts)
