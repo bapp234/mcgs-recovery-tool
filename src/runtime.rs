@@ -120,6 +120,77 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> std::io::Result<()> {
     extract_zip_into(bytes, dest, true).map(|_| ())
 }
 
+/// Đọc toàn bộ file trong archive zip vào bộ nhớ (chỉ đọc, không giải nén ra đĩa).
+pub fn read_zip_entries(bytes: &[u8]) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    fn z_u16le(b: &[u8], o: usize) -> std::io::Result<u16> {
+        b.get(o..o + 2)
+            .map(|s| u16::from_le_bytes([s[0], s[1]]))
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "zip"))
+    }
+    fn z_u32le(b: &[u8], o: usize) -> std::io::Result<u32> {
+        b.get(o..o + 4)
+            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "zip"))
+    }
+    let err = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+    let mut eocd = None;
+    if bytes.len() >= 22 {
+        for i in (0..=bytes.len() - 22).rev() {
+            if &bytes[i..i + 4] == b"PK\x05\x06" {
+                eocd = Some(i);
+                break;
+            }
+        }
+    }
+    let eocd = eocd.ok_or_else(|| err("không phải file zip"))?;
+    let count = z_u16le(bytes, eocd + 10)? as usize;
+    let mut pos = z_u32le(bytes, eocd + 16)? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if bytes.get(pos..pos + 4) != Some(b"PK\x01\x02") {
+            return Err(err("central directory hỏng"));
+        }
+        let method = z_u16le(bytes, pos + 10)?;
+        let comp_size = z_u32le(bytes, pos + 20)? as usize;
+        let name_len = z_u16le(bytes, pos + 28)? as usize;
+        let extra_len = z_u16le(bytes, pos + 30)? as usize;
+        let comment_len = z_u16le(bytes, pos + 32)? as usize;
+        let local_off = z_u32le(bytes, pos + 42)? as usize;
+        let name = String::from_utf8_lossy(
+            bytes
+                .get(pos + 46..pos + 46 + name_len)
+                .ok_or_else(|| err("zip truncated"))?,
+        )
+        .replace('\\', "/");
+        pos += 46 + name_len + extra_len + comment_len;
+        if name.ends_with('/') {
+            continue;
+        }
+        if name.split('/').any(|p| p == ".." || p.is_empty()) || name.starts_with('/') {
+            return Err(err("đường dẫn zip không an toàn"));
+        }
+        if bytes.get(local_off..local_off + 4) != Some(b"PK\x03\x04") {
+            return Err(err("local header hỏng"));
+        }
+        let lname = z_u16le(bytes, local_off + 26)? as usize;
+        let lextra = z_u16le(bytes, local_off + 28)? as usize;
+        let data_start = local_off + 30 + lname + lextra;
+        let comp = bytes
+            .get(data_start..data_start + comp_size)
+            .ok_or_else(|| err("zip truncated"))?;
+        let mut data: Vec<u8> = Vec::new();
+        match method {
+            0 => data.extend_from_slice(comp),
+            8 => {
+                flate2::read::DeflateDecoder::new(comp).read_to_end(&mut data)?;
+            }
+            m => return Err(err(&format!("zip method {m} không hỗ trợ"))),
+        }
+        out.push((name, data));
+    }
+    Ok(out)
+}
+
 /// Giải nén ZIP vào `dest`. Khi `overwrite == false`, bỏ qua file đã tồn tại.
 /// Trả về số file được ghi mới.
 pub fn extract_zip_into(bytes: &[u8], dest: &Path, overwrite: bool) -> std::io::Result<usize> {

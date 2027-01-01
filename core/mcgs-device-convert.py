@@ -473,6 +473,20 @@ def _try_parse_modbus_32b_blob(raw_blob, ch_count):
     return cfg_ver, displays
 
 
+def _fallback_generic_driver_blob(raw_blob, ch_count):
+    """Nhánh dự phòng cho driver lạ: giữ nguyên raw_blob + toàn bộ biến, dùng nhãn tạm CH0001.."""
+    cw = 0
+    if len(raw_blob) >= 6:
+        v16 = struct.unpack_from("<H", raw_blob, 4)[0]
+        if 20000 <= v16 <= 20099:
+            cw = v16
+    if cw == 0 and len(raw_blob) >= 12:
+        v32 = struct.unpack_from("<I", raw_blob, 8)[0]
+        if 2000 <= v32 <= 2003:
+            cw = v32
+    return cw, [f"CH{i + 1:04d}" for i in range(ch_count)]
+
+
 def _parse_driver_blob(raw_blob, ch_count, driver_name):
     for fn in (
         _try_parse_register_table_blob,
@@ -552,12 +566,14 @@ def _parse_cdevdll_runtime(c, needed_seen):
     blob_len = c.u32()
     raw_blob = struct.pack("<I", blob_len) + c.take(blob_len)
     error = None
-    config_word = None
-    displays = None
+    fallback = False
+    fallback_reason = ""
     try:
         config_word, displays = _parse_driver_blob(raw_blob, ch_count, driver)
     except (ValueError, IndexError, KeyError, struct.error, UnicodeError) as exc:
-        error = str(exc)
+        config_word, displays = _fallback_generic_driver_blob(raw_blob, ch_count)
+        fallback = True
+        fallback_reason = str(exc)
     return {
         "name": name,
         "driver": driver,
@@ -573,6 +589,8 @@ def _parse_cdevdll_runtime(c, needed_seen):
         "config_word": config_word,
         "displays": displays,
         "error": error,
+        "fallback": fallback,
+        "fallback_reason": fallback_reason,
     }
 
 
@@ -724,18 +742,43 @@ def _convert_device_exact(runtime, objdata, needed_seen=None):
                 ui = ch["driver_path"].replace("/", "\\").rsplit("\\", 1)[-1]
                 if ch["error"] is None:
                     ok_children.append(ch)
-                    _emit_device_summary({
-                        "parent": dev["parent_name"],
-                        "kind": kind_lbl,
-                        "name": ch["name"],
-                        "driver": ch["driver"],
-                        "ui": ui,
-                        "path": ch["driver_path"],
-                        "channels": ch["ch_count"],
-                        "conn": conn,
-                        "status": "ok",
-                        "reason": "",
-                    })
+                    if ch.get("fallback"):
+                        fb_chs = [
+                            [i + 1, names.get(vid, "")]
+                            for i, (vid, _, _) in enumerate(ch["channels"])
+                            if vid >= 0
+                        ]
+                        _emit_device_summary({
+                            "parent": dev["parent_name"],
+                            "kind": kind_lbl,
+                            "name": ch["name"],
+                            "driver": ch["driver"],
+                            "ui": ui,
+                            "path": ch["driver_path"],
+                            "channels": ch["ch_count"],
+                            "conn": conn,
+                            "status": "fallback",
+                            "reason": ch.get("fallback_reason", ""),
+                            "fallback_channels": fb_chs,
+                        })
+                        print(
+                            f"CẢNH BÁO: thiết bị '{ch['name']}' (driver '{ch['driver']}', file {ui}, "
+                            f"{ch['ch_count']} kênh, {dev['parent_name']} [{conn}]) chưa có parser riêng — "
+                            "đã giữ nguyên raw_blob + đủ liên kết biến ở chế độ dự phòng (nhãn CH0001..)."
+                        )
+                    else:
+                        _emit_device_summary({
+                            "parent": dev["parent_name"],
+                            "kind": kind_lbl,
+                            "name": ch["name"],
+                            "driver": ch["driver"],
+                            "ui": ui,
+                            "path": ch["driver_path"],
+                            "channels": ch["ch_count"],
+                            "conn": conn,
+                            "status": "ok",
+                            "reason": "",
+                        })
                 else:
                     _emit_device_summary({
                         "parent": dev["parent_name"],
@@ -763,18 +806,43 @@ def _convert_device_exact(runtime, objdata, needed_seen=None):
             ui = ch["driver_path"].replace("/", "\\").rsplit("\\", 1)[-1]
             if ch["error"] is None:
                 kept.append(dev)
-                _emit_device_summary({
-                    "parent": "(độc lập)",
-                    "kind": "Standalone",
-                    "name": ch["name"],
-                    "driver": ch["driver"],
-                    "ui": ui,
-                    "path": ch["driver_path"],
-                    "channels": ch["ch_count"],
-                    "conn": "",
-                    "status": "ok",
-                    "reason": "",
-                })
+                if ch.get("fallback"):
+                    fb_chs = [
+                        [i + 1, names.get(vid, "")]
+                        for i, (vid, _, _) in enumerate(ch["channels"])
+                        if vid >= 0
+                    ]
+                    _emit_device_summary({
+                        "parent": "(độc lập)",
+                        "kind": "Standalone",
+                        "name": ch["name"],
+                        "driver": ch["driver"],
+                        "ui": ui,
+                        "path": ch["driver_path"],
+                        "channels": ch["ch_count"],
+                        "conn": "",
+                        "status": "fallback",
+                        "reason": ch.get("fallback_reason", ""),
+                        "fallback_channels": fb_chs,
+                    })
+                    print(
+                        f"CẢNH BÁO: thiết bị độc lập '{ch['name']}' (driver '{ch['driver']}', file {ui}, "
+                        f"{ch['ch_count']} kênh) chưa có parser riêng — đã giữ nguyên raw_blob + đủ liên kết biến "
+                        "ở chế độ dự phòng (nhãn CH0001..)."
+                    )
+                else:
+                    _emit_device_summary({
+                        "parent": "(độc lập)",
+                        "kind": "Standalone",
+                        "name": ch["name"],
+                        "driver": ch["driver"],
+                        "ui": ui,
+                        "path": ch["driver_path"],
+                        "channels": ch["ch_count"],
+                        "conn": "",
+                        "status": "ok",
+                        "reason": "",
+                    })
             else:
                 _emit_device_summary({
                     "parent": "(độc lập)",

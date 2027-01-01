@@ -497,7 +497,7 @@ pub fn verify_key_meta(key: &str, expected_machine: &str) -> Result<(u64, u64, O
         return Err("Bản quyền đã hết hạn sử dụng. Liên hệ người bán để gia hạn.".into());
     }
     if offline_until > 0 && now > offline_until {
-        return Err("Quá 30 ngày chưa kết nối mạng để xác thực. Vui lòng kết nối Internet rồi bấm Kích hoạt lại.".into());
+        return Err("Đã quá hạn sử dụng offline. Vui lòng kết nối Internet rồi bấm Kích hoạt lại.".into());
     }
     let short_key = v["short_key"].as_str().map(String::from);
     Ok((expires_unix, offline_until, short_key))

@@ -211,6 +211,55 @@ pub fn cleanup_leftovers() {
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateKind {
+    Patch,
+    Feature,
+}
+
+/// Phân loại bản cập nhật theo SemVer: Vá lỗi (PATCH) vs Tính năng mới (MINOR/MAJOR).
+pub fn classify_update(candidate: &str, current: &str) -> Option<UpdateKind> {
+    if !is_newer(candidate, current) {
+        return None;
+    }
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim()
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let a = parse(candidate);
+    let b = parse(current);
+    let a0 = *a.first().unwrap_or(&0);
+    let b0 = *b.first().unwrap_or(&0);
+    let a1 = *a.get(1).unwrap_or(&0);
+    let b1 = *b.get(1).unwrap_or(&0);
+    if a0 == b0 && a1 == b1 {
+        Some(UpdateKind::Patch)
+    } else {
+        Some(UpdateKind::Feature)
+    }
+}
+
+/// Kiểm tra ngầm bản cập nhật lúc mở app (timeout ngắn, mất mạng trả None im lặng).
+pub fn check_silent() -> Option<(String, UpdateKind, String)> {
+    let url = update_manifest_url();
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let mut cmd = Command::new(curl_bin);
+    let out = crate::no_window(&mut cmd)
+        .args(["-fsSL", "--connect-timeout", "3", "--max-time", "5", &url])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let manifest = parse_manifest(&text).ok()?;
+    let kind = classify_update(&manifest.version, env!("CARGO_PKG_VERSION"))?;
+    Some((manifest.version, kind, manifest.notes))
+}
+
 /// Chạy trong thread nền, log qua channel. Nếu cập nhật thành công:
 /// khởi động exe mới rồi thoát tiến trình hiện tại.
 pub fn check_and_update(tx: Sender<String>) {
@@ -334,5 +383,14 @@ mod tests {
         assert!(is_newer("1.1.1", "1.1.0"));
         assert!(!is_newer("1.1.0", "1.1.0"));
         assert!(!is_newer("1.0.9", "1.1.0"));
+    }
+
+    #[test]
+    fn classify_update_distinguishes_patch_and_feature() {
+        assert_eq!(classify_update("1.3.5", "1.3.4"), Some(UpdateKind::Patch));
+        assert_eq!(classify_update("1.4.0", "1.3.4"), Some(UpdateKind::Feature));
+        assert_eq!(classify_update("2.0.0", "1.3.4"), Some(UpdateKind::Feature));
+        assert_eq!(classify_update("1.3.4", "1.3.4"), None);
+        assert_eq!(classify_update("1.3.3", "1.3.4"), None);
     }
 }

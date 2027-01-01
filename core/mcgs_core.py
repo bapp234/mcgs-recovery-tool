@@ -672,7 +672,8 @@ def recover(root, out_mcp, report, replace_plugins=False,
                     try:
                         item = json.loads(line[len("DEVICE_SUMMARY: "):])
                         device_summaries.append(item)
-                        st = "OK" if item.get("status") == "ok" else "CẦN THÊM TAY"
+                        st_raw = item.get("status")
+                        st = "OK" if st_raw == "ok" else ("DỰ PHÒNG (giữ đủ biến)" if st_raw == "fallback" else "CẦN THÊM TAY")
                         conn = f" [{item['conn']}]" if item.get("conn") else ""
                         log(f"[Thiết bị] {item.get('parent','')} -> {item.get('name','')} | "
                             f"Driver: {item.get('driver','')} ({item.get('ui','')}) | "
@@ -690,11 +691,28 @@ def recover(root, out_mcp, report, replace_plugins=False,
             extra.append("| Thiết bị cha | Thiết bị | Driver | File `.ui` | Kết nối | Kênh | Trạng thái |")
             extra.append("| :--- | :--- | :--- | :--- | :--- | ---: | :--- |")
             for d in device_summaries:
-                st = "Đã khôi phục" if d.get("status") == "ok" else f"Cần thêm thủ công ({d.get('reason','')})"
+                st_raw = d.get("status")
+                if st_raw == "ok":
+                    st = "Đã khôi phục"
+                elif st_raw == "fallback":
+                    st = "Đã giữ nguyên (dự phòng, đủ biến)"
+                else:
+                    st = f"Cần thêm thủ công ({d.get('reason','')})"
                 extra.append(
                     f"| {d.get('parent','')} | {d.get('name','')} | {d.get('driver','')} | "
                     f"`{d.get('ui','')}` | {d.get('conn','')} | {d.get('channels',0)} | {st} |"
                 )
+            fb_devs = [d for d in device_summaries if d.get("fallback_channels")]
+            if fb_devs:
+                extra.append("")
+                extra.append("### Bảng ánh xạ Kênh – Biến (thiết bị dự phòng)")
+                for d in fb_devs:
+                    extra.append(f"\n- **{d.get('parent','')} -> {d.get('name','')}** (`{d.get('driver','')}` / `{d.get('ui','')}`):")
+                    extra.append("")
+                    extra.append("| Kênh | Biến gắn trong MCGS |")
+                    extra.append("| ---: | :--- |")
+                    for ch_idx, var_name in d["fallback_channels"]:
+                        extra.append(f"| CH{ch_idx:04d} | `{var_name}` |")
         extra.append("- Nguồn: dịch ngược runtime (không có #BKCompreProj.bin).")
         if reset_password:
             extra.append(

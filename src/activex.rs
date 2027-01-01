@@ -7,7 +7,6 @@
 //! cây component (trích từ bộ cài McgsPro 3.3.6.6354) và tự chép
 //! phần còn thiếu vào thư mục cài McgsPro, không ghi đè file đã có.
 
-#[cfg(target_os = "windows")]
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -207,7 +206,19 @@ pub fn sync_online_packs(needed: Option<&[String]>, log: &mut dyn FnMut(String))
     }
     #[cfg(target_os = "windows")]
     {
-        let installs = detect_mcgspro_programs();
+        let installs = detect_mcgspro_installs();
+        sync_online_packs_into(&installs, needed, log);
+    }
+}
+
+/// Tải và cài đặt các gói Driver PLC / ActiveX còn thiếu vào danh sách bản cài `targets`.
+#[cfg(target_os = "windows")]
+pub fn sync_online_packs_into(
+    installs: &[PathBuf],
+    needed: Option<&[String]>,
+    log: &mut dyn FnMut(String),
+) {
+    {
         if installs.is_empty() {
             log("CẢNH BÁO: không tìm thấy thư mục cài McgsPro trên máy nên chưa thể cài driver/component online.".into());
             return;
@@ -398,10 +409,18 @@ pub fn resolve_install_root(dir: &std::path::Path) -> Option<std::path::PathBuf>
     None
 }
 
-/// Tìm thư mục `Program` (hoặc gốc cài đặt 3.5.2+) của các bản cài McgsPro:
-/// qua đăng ký mở file .mcp trong registry, rồi các đường dẫn thường gặp.
+/// Bổ sung component + driver nhúng sẵn vào danh sách `targets` đã chọn.
 #[cfg(target_os = "windows")]
-fn detect_mcgspro_programs() -> Vec<PathBuf> {
+pub fn ensure_into(targets: &[PathBuf], log: &mut dyn FnMut(String)) {
+    for program in targets {
+        install_into(program, log);
+        install_drivers_into(program, log);
+    }
+}
+
+/// Dò tất cả bản cài McgsPro trên máy (Registry + thư mục mặc định + `McgsPro*` ở gốc ổ `C:\`, `D:\`, `E:\`).
+#[cfg(target_os = "windows")]
+pub fn detect_mcgspro_installs() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let push = |p: PathBuf, out: &mut Vec<PathBuf>| {
         if let Some(root) = resolve_install_root(&p) {
@@ -411,7 +430,6 @@ fn detect_mcgspro_programs() -> Vec<PathBuf> {
             }
         }
     };
-    // HKCR\.mcp -> ProgID (vd McgsPro.doc) -> shell\open\command
     if let Some(progid) = reg_query(r"HKCR\.mcp", "") {
         if let Some(cmd) = reg_query(&format!(r"HKCR\{progid}\shell\open\command"), "") {
             if let Some(exe) = parse_command_exe(&cmd) {
@@ -434,7 +452,306 @@ fn detect_mcgspro_programs() -> Vec<PathBuf> {
     ] {
         push(PathBuf::from(cand), &mut out);
     }
+    for drive in ["C:\\", "D:\\", "E:\\"] {
+        if let Ok(rd) = std::fs::read_dir(drive) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if name.starts_with("mcgspro") {
+                    push(p.join("Program"), &mut out);
+                    push(p.join("McgsPro").join("Program"), &mut out);
+                    push(p.join("Bin"), &mut out);
+                    push(p, &mut out);
+                }
+            }
+        }
+    }
     out
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_mcgspro_installs() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Giữ tên hàm nội bộ cũ gọi qua `detect_mcgspro_installs`.
+#[cfg(target_os = "windows")]
+fn detect_mcgspro_programs() -> Vec<PathBuf> {
+    detect_mcgspro_installs()
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalDriverCluster {
+    pub ui_name: String,
+    pub stem: String,
+    pub source_label: String,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+fn is_driver_payload_ext(name_lower: &str) -> bool {
+    [".ui", ".dll", ".so", ".map", ".ini", ".xml", ".cfg", ".png", ".bmp"]
+        .iter()
+        .any(|ext| name_lower.ends_with(ext))
+}
+
+fn safe_ascii_stem(ui_name: &str) -> String {
+    let base = ui_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(ui_name);
+    let cleaned: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "driver".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn build_cluster_from_files(
+    items: Vec<(String, Vec<u8>)>,
+    source_label: String,
+    log: &mut dyn FnMut(String),
+) -> Option<LocalDriverCluster> {
+    let mut ui_name: Option<String> = None;
+    let mut has_bin = false;
+    let mut has_drv_legacy = false;
+    let mut kept = Vec::new();
+    for (fname, bytes) in items {
+        let low = fname.to_ascii_lowercase();
+        if low.ends_with(".ui") && ui_name.is_none() {
+            ui_name = Some(fname.clone());
+        }
+        if low.ends_with(".dll") || low.ends_with(".so") {
+            has_bin = true;
+        }
+        if low.ends_with(".drv") {
+            has_drv_legacy = true;
+        }
+        if is_driver_payload_ext(&low) {
+            kept.push((fname, bytes));
+        }
+    }
+    if let Some(ui) = ui_name {
+        if has_bin {
+            let stem = safe_ascii_stem(&ui);
+            return Some(LocalDriverCluster {
+                ui_name: ui,
+                stem,
+                source_label,
+                files: kept,
+            });
+        }
+    }
+    if has_drv_legacy {
+        log(format!(
+            "[!!] Bỏ qua gói MCGSE 7.7 cũ (không tương thích McgsPro 3.x): {source_label}"
+        ));
+    }
+    None
+}
+
+fn scan_local_dir_recursive(
+    dir: &Path,
+    out: &mut Vec<LocalDriverCluster>,
+    log: &mut dyn FnMut(String),
+) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs = Vec::new();
+    let mut zips = Vec::new();
+    let mut files = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            subdirs.push(p);
+        } else if p.is_file() {
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if name.to_ascii_lowercase().ends_with(".zip") {
+                zips.push((name, p));
+            } else if !name.is_empty() {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    files.push((name, bytes));
+                }
+            }
+        }
+    }
+    if !files.is_empty() {
+        if let Some(cluster) = build_cluster_from_files(files, dir.display().to_string(), log) {
+            out.push(cluster);
+        }
+    }
+    for (zname, zp) in zips {
+        let Ok(zbytes) = std::fs::read(&zp) else {
+            continue;
+        };
+        match crate::runtime::read_zip_entries(&zbytes) {
+            Ok(entries) => {
+                let mut groups: std::collections::BTreeMap<String, Vec<(String, Vec<u8>)>> =
+                    std::collections::BTreeMap::new();
+                for (rel, data) in entries {
+                    let (parent, fname) = match rel.rsplit_once('/') {
+                        Some((p, f)) => (p.to_string(), f.to_string()),
+                        None => (String::new(), rel),
+                    };
+                    if !fname.is_empty() {
+                        groups.entry(parent).or_default().push((fname, data));
+                    }
+                }
+                let mut found_in_zip = 0usize;
+                for (grp, gfiles) in groups {
+                    let lbl = if grp.is_empty() {
+                        zname.clone()
+                    } else {
+                        format!("{zname}:{grp}")
+                    };
+                    if let Some(cluster) = build_cluster_from_files(gfiles, lbl, log) {
+                        out.push(cluster);
+                        found_in_zip += 1;
+                    }
+                }
+                if found_in_zip == 0 {
+                    log(format!(
+                        "[!!] Bỏ qua file zip không tương thích McgsPro 3.x (MCGSE 7.7 cũ hoặc thiếu .ui/.dll): {zname}"
+                    ));
+                }
+            }
+            Err(e) => {
+                log(format!("[!!] Không đọc được file zip '{zname}': {e}"));
+            }
+        }
+    }
+    for sub in subdirs {
+        scan_local_dir_recursive(&sub, out, log);
+    }
+}
+
+/// Quét đệ quy thư mục kho driver local của người dùng (hỗ trợ cả thư mục giải nén lẫn `.zip`),
+/// chỉ giữ các cụm driver chuẩn McgsPro 3.x (`.ui` + `.dll`/`.so`) và bỏ qua gói MCGSE 7.7 cũ.
+pub fn scan_local_driver_source(
+    src_dir: &Path,
+    log: &mut dyn FnMut(String),
+) -> Vec<LocalDriverCluster> {
+    let mut clusters = Vec::new();
+    if !src_dir.is_dir() {
+        log(format!(
+            "[XX] Thư mục kho driver không tồn tại: {}",
+            src_dir.display()
+        ));
+        return clusters;
+    }
+    scan_local_dir_recursive(src_dir, &mut clusters, log);
+    clusters
+}
+
+/// Cài các cụm driver McgsPro 3.x tìm thấy trong `src_dir` vào từng bản cài `targets`
+/// (không bao giờ ghi đè file hoặc driver đã có sẵn).
+pub fn install_local_drivers_into(
+    src_dir: &Path,
+    targets: &[PathBuf],
+    log: &mut dyn FnMut(String),
+) {
+    if targets.is_empty() {
+        log("CẢNH BÁO: chưa chọn thư mục cài McgsPro nào để nạp driver.".into());
+        return;
+    }
+    log(format!(
+        "[OK] Đang quét kho driver local: {}…",
+        src_dir.display()
+    ));
+    let clusters = scan_local_driver_source(src_dir, log);
+    if clusters.is_empty() {
+        log("[!!] Không tìm thấy cụm driver McgsPro 3.x hợp lệ nào (cần có .ui + .dll/.so).".into());
+        return;
+    }
+    log(format!(
+        "[OK] Tìm thấy {} cụm driver McgsPro 3.x hợp lệ trong kho local.",
+        clusters.len()
+    ));
+
+    for target in targets {
+        let drivers_root = target.join("Drivers");
+        let mut existing = std::collections::HashSet::new();
+        if drivers_root.is_dir() {
+            collect_lower_filenames_portable(&drivers_root, &mut existing);
+        }
+        let mut installed = 0usize;
+        let mut skipped = 0usize;
+        for cl in &clusters {
+            if existing.contains(&cl.ui_name.to_ascii_lowercase()) {
+                skipped += 1;
+                continue;
+            }
+            let dest_dir = drivers_root.join("PLC").join("Local").join(&cl.stem);
+            if let Err(e) = std::fs::create_dir_all(&dest_dir) {
+                log(format!(
+                    "CẢNH BÁO: không tạo được thư mục {} ({e}). Hãy đóng McgsPro và chạy tool bằng quyền quản trị (Run as administrator).",
+                    dest_dir.display()
+                ));
+                break;
+            }
+            let mut wrote_any = false;
+            let mut err_flag = false;
+            for (fname, bytes) in &cl.files {
+                let dest = dest_dir.join(fname);
+                if dest.exists() {
+                    continue;
+                }
+                if let Err(e) = std::fs::write(&dest, bytes) {
+                    log(format!(
+                        "CẢNH BÁO: không chép được {} ({e}). Hãy đóng McgsPro và chạy tool bằng quyền quản trị (Run as administrator).",
+                        dest.display()
+                    ));
+                    err_flag = true;
+                    break;
+                }
+                wrote_any = true;
+            }
+            if err_flag {
+                break;
+            }
+            if wrote_any {
+                existing.insert(cl.ui_name.to_ascii_lowercase());
+                installed += 1;
+                log(format!(
+                    "[OK] Đã cài '{}' ({} file) vào {}",
+                    cl.ui_name,
+                    cl.files.len(),
+                    dest_dir.display()
+                ));
+            }
+        }
+        log(format!(
+            "[OK] Kết quả tại {}: cài mới {installed} cụm, bỏ qua {skipped} cụm đã có sẵn.",
+            target.display()
+        ));
+    }
+}
+
+fn collect_lower_filenames_portable(dir: &Path, out: &mut std::collections::HashSet<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_lower_filenames_portable(&p, out);
+        } else if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            out.insert(name.to_ascii_lowercase());
+        }
+    }
 }
 
 /// Đọc 1 giá trị registry bằng reg.exe (không cần thêm crate).
@@ -652,6 +969,56 @@ mod tests {
         assert_eq!(resolve_install_root(&bin352).as_deref(), Some(root352.as_path()));
         assert_eq!(resolve_install_root(&root352).as_deref(), Some(root352.as_path()));
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scan_local_driver_source_filters_3x_and_skips_77() {
+        let base = std::env::temp_dir().join("mcgs_local_scan_test");
+        let _ = std::fs::remove_dir_all(&base);
+        let d3x = base.join("DemoPlc");
+        let d77 = base.join("Legacy77");
+        std::fs::create_dir_all(&d3x).unwrap();
+        std::fs::create_dir_all(&d77).unwrap();
+        std::fs::write(d3x.join("demo_plc.ui"), b"ui").unwrap();
+        std::fs::write(d3x.join("demo_plc.dll"), b"dll").unwrap();
+        std::fs::write(d77.join("old.drv"), b"drv").unwrap();
+        std::fs::write(d77.join("old.dll"), b"dll").unwrap();
+
+        let mut logs = Vec::new();
+        let clusters = super::scan_local_driver_source(&base, &mut |l| logs.push(l));
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].ui_name, "demo_plc.ui");
+        assert!(logs.iter().any(|l| l.contains("MCGSE 7.7")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_local_drivers_never_overwrites_existing() {
+        let base = std::env::temp_dir().join("mcgs_local_install_test");
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("repo");
+        let c1 = src.join("Existing");
+        let c2 = src.join("NewPlc");
+        std::fs::create_dir_all(&c1).unwrap();
+        std::fs::create_dir_all(&c2).unwrap();
+        std::fs::write(c1.join("exist.ui"), b"NEW_SHOULD_NOT_OVERWRITE").unwrap();
+        std::fs::write(c1.join("exist.dll"), b"dll").unwrap();
+        std::fs::write(c2.join("new_plc.ui"), b"new_ui").unwrap();
+        std::fs::write(c2.join("new_plc.dll"), b"new_dll").unwrap();
+
+        let target = base.join("McgsPro").join("Program");
+        let existing_dir = target.join("Drivers").join("PLC").join("Orig");
+        std::fs::create_dir_all(&existing_dir).unwrap();
+        std::fs::write(existing_dir.join("exist.ui"), b"ORIGINAL").unwrap();
+
+        let mut logs = Vec::new();
+        super::install_local_drivers_into(&src, &[target.clone()], &mut |l| logs.push(l));
+        assert_eq!(std::fs::read(existing_dir.join("exist.ui")).unwrap(), b"ORIGINAL");
+        assert_eq!(
+            std::fs::read(target.join("Drivers/PLC/Local/new_plc/new_plc.ui")).unwrap(),
+            b"new_ui"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }
