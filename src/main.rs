@@ -848,6 +848,10 @@ struct App {
     auth_busy: bool,
     auth_busy_text: String,
     auth_rx: Option<Receiver<AuthMsg>>,
+    driver_targets: Vec<(PathBuf, bool)>,
+    local_driver_dir: String,
+    bg_update_rx: Option<Receiver<Option<(String, update::UpdateKind, String)>>>,
+    available_update: Option<(String, update::UpdateKind, String)>,
 }
 
 impl Default for App {
@@ -878,6 +882,13 @@ impl Default for App {
         let dark_mode = license::get_setting("dark_mode")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let local_driver_dir = license::get_setting("local_driver_dir")
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        let (bg_tx, bg_rx) = channel();
+        std::thread::spawn(move || {
+            let _ = bg_tx.send(update::check_silent());
+        });
         license::spawn_background_refresh();
         Self {
             folders: Vec::new(),
@@ -910,6 +921,10 @@ impl Default for App {
             auth_busy: false,
             auth_busy_text: String::new(),
             auth_rx: None,
+            driver_targets: Vec::new(),
+            local_driver_dir,
+            bg_update_rx: Some(bg_rx),
+            available_update: None,
         }
     }
 }
@@ -1188,8 +1203,35 @@ impl App {
         });
     }
 
+    fn open_drivers_modal(&mut self) {
+        let detected = activex::detect_mcgspro_installs();
+        for p in detected {
+            if !self.driver_targets.iter().any(|(ep, _)| ep == &p) {
+                self.driver_targets.push((p, true));
+            }
+        }
+        if !self.update_checking {
+            self.update_status.clear();
+        }
+        self.modal = Modal::Drivers;
+    }
+
+    fn selected_driver_targets(&self) -> Vec<PathBuf> {
+        self.driver_targets
+            .iter()
+            .filter(|(_, checked)| *checked)
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
     fn spawn_driver_sync(&mut self) {
         if self.running || self.update_checking {
+            self.modal = Modal::Drivers;
+            return;
+        }
+        let targets = self.selected_driver_targets();
+        if targets.is_empty() {
+            self.update_status = "Chưa chọn thư mục cài McgsPro nào.".into();
             self.modal = Modal::Drivers;
             return;
         }
@@ -1199,10 +1241,44 @@ impl App {
         let (tx, rx) = channel::<GuiMsg>();
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            activex::ensure(&mut |l| {
-                let _ = tx.send(GuiMsg::DriverLine(l));
-            });
-            activex::sync_online_packs(None, &mut |l| {
+            #[cfg(target_os = "windows")]
+            {
+                activex::ensure_into(&targets, &mut |l| {
+                    let _ = tx.send(GuiMsg::DriverLine(l));
+                });
+                activex::sync_online_packs_into(&targets, None, &mut |l| {
+                    let _ = tx.send(GuiMsg::DriverLine(l));
+                });
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = targets;
+                let _ = tx.send(GuiMsg::DriverLine(
+                    "[!!] Cài Driver/Plugin McgsPro chỉ hỗ trợ trên Windows.".into(),
+                ));
+            }
+            let _ = tx.send(GuiMsg::DriverDone);
+        });
+    }
+
+    fn spawn_local_driver_install(&mut self, src_dir: PathBuf) {
+        if self.running || self.update_checking {
+            self.modal = Modal::Drivers;
+            return;
+        }
+        let targets = self.selected_driver_targets();
+        if targets.is_empty() {
+            self.update_status = "Chưa chọn thư mục cài McgsPro nào.".into();
+            self.modal = Modal::Drivers;
+            return;
+        }
+        self.update_status = format!("Đang quét & nạp driver từ {}…", src_dir.display());
+        self.update_checking = true;
+        self.modal = Modal::Drivers;
+        let (tx, rx) = channel::<GuiMsg>();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            activex::install_local_drivers_into(&src_dir, &targets, &mut |l| {
                 let _ = tx.send(GuiMsg::DriverLine(l));
             });
             let _ = tx.send(GuiMsg::DriverDone);
@@ -1354,6 +1430,12 @@ impl App {
                 } else {
                     format!("[XX] Thất bại (mã {code}), xem log ở trên.")
                 });
+            }
+        }
+        if let Some(bg_rx) = &self.bg_update_rx {
+            if let Ok(res) = bg_rx.try_recv() {
+                self.available_update = res;
+                self.bg_update_rx = None;
             }
         }
         if let Some(urx) = &self.usb_rx {
@@ -1697,6 +1779,30 @@ impl App {
                         self.menu = Menu::None;
                         self.spawn_update();
                     }
+                    if let Some((ver, kind, _)) = &self.available_update {
+                        let (badge_txt, badge_fg, badge_bg, tip) = match kind {
+                            update::UpdateKind::Patch => (
+                                "Vá lỗi",
+                                th.warning,
+                                th.warning_bg,
+                                format!("Có bản vá lỗi v{ver} — bấm Cập nhật(U) để nâng cấp"),
+                            ),
+                            update::UpdateKind::Feature => (
+                                "Mới",
+                                th.accent,
+                                th.hover_bg,
+                                format!("Có phiên bản mới v{ver} — bấm Cập nhật(U) để nâng cấp"),
+                            ),
+                        };
+                        let badge = egui::Button::new(txt(badge_txt, 10.5, badge_fg))
+                            .fill(badge_bg)
+                            .stroke(Stroke::new(1.0_f32, badge_fg))
+                            .rounding(Rounding::same(2.0));
+                        if ui.add_enabled(!self.running, badge).on_hover_text(tip).clicked() {
+                            self.menu = Menu::None;
+                            self.spawn_update();
+                        }
+                    }
 
                     let drv_selected = self.modal == Modal::Drivers;
                     let drv_btn = egui::Button::new(txt("Driver/Plugin(D)", 12.5, if self.running { th.muted } else { th.text }))
@@ -1705,7 +1811,7 @@ impl App {
                         .rounding(Rounding::same(2.0));
                     if ui.add_enabled(!self.running, drv_btn).clicked() {
                         self.menu = Menu::None;
-                        self.spawn_driver_sync();
+                        self.open_drivers_modal();
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2395,7 +2501,7 @@ impl App {
             Modal::Locale => "Chưa đúng locale".to_string(),
             Modal::Activate => "Kích hoạt bản quyền".to_string(),
             Modal::Update => "Kiểm tra cập nhật".to_string(),
-            Modal::Drivers => "Bổ sung Driver / Plugin online".to_string(),
+            Modal::Drivers => "Bổ sung Driver / Plugin cho McgsPro".to_string(),
             Modal::Alert => self.alert_title.clone(),
             Modal::None => String::new(),
         };
@@ -2589,7 +2695,7 @@ impl App {
                             }
                         }
                     }
-                    Modal::Update | Modal::Drivers => {
+                    Modal::Update => {
                         ui.add_space(6.0);
                         if self.update_checking {
                             ui.add(egui::Spinner::new().size(24.0).color(th.accent));
@@ -2598,6 +2704,77 @@ impl App {
                         ui.label(txt(self.update_status.clone(), 13.0, th.text));
                         ui.add_space(16.0);
                         if modal_button(ui, th, ui.available_width(), "Đóng", true, !self.update_checking).clicked() {
+                            self.modal = Modal::None;
+                        }
+                    }
+                    Modal::Drivers => {
+                        ui.label(txt("Bản cài McgsPro đích:", 12.5, th.muted));
+                        ui.add_space(4.0);
+                        if self.driver_targets.is_empty() {
+                            ui.label(txt("Chưa tìm thấy thư mục cài McgsPro trên máy.", 12.5, th.warning));
+                        } else {
+                            for (path, checked) in &mut self.driver_targets {
+                                let lbl = path.display().to_string().replace(r"\\?\", "");
+                                ui.checkbox(checked, txt(lbl, 12.5, th.text));
+                            }
+                        }
+                        ui.add_space(6.0);
+                        if modal_button(ui, th, ui.available_width(), "Thêm thư mục McgsPro…", false, !self.update_checking).clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                if let Some(root) = activex::resolve_install_root(&p) {
+                                    let canon = root.canonicalize().unwrap_or(root);
+                                    if let Some(item) = self.driver_targets.iter_mut().find(|(ep, _)| ep == &canon) {
+                                        item.1 = true;
+                                    } else {
+                                        self.driver_targets.push((canon, true));
+                                    }
+                                    self.update_status.clear();
+                                } else {
+                                    self.update_status = "Thư mục vừa chọn không chứa McgsSetPro.exe.".into();
+                                }
+                            }
+                        }
+                        ui.add_space(10.0);
+                        let has_target = self.driver_targets.iter().any(|(_, c)| *c);
+                        let btn_w = (ui.available_width() - 8.0) * 0.5;
+                        let mut pick_local_clicked = false;
+                        let mut sync_online_clicked = false;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if modal_button(ui, th, btn_w, "Cập nhật Online", true, !self.update_checking && has_target).clicked() {
+                                sync_online_clicked = true;
+                            }
+                            if modal_button(ui, th, btn_w, "Cập nhật Thủ công", true, !self.update_checking && has_target).clicked() {
+                                pick_local_clicked = true;
+                            }
+                        });
+                        if sync_online_clicked {
+                            self.spawn_driver_sync();
+                        }
+                        if pick_local_clicked {
+                            let mut dlg = rfd::FileDialog::new();
+                            if !self.local_driver_dir.is_empty() && Path::new(&self.local_driver_dir).is_dir() {
+                                dlg = dlg.set_directory(&self.local_driver_dir);
+                            }
+                            if let Some(src_dir) = dlg.pick_folder() {
+                                let s = src_dir.display().to_string();
+                                self.local_driver_dir = s.clone();
+                                license::set_setting("local_driver_dir", serde_json::Value::String(s));
+                                self.spawn_local_driver_install(src_dir);
+                            }
+                        }
+                        if self.update_checking || !self.update_status.is_empty() {
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                if self.update_checking {
+                                    ui.add(egui::Spinner::new().size(18.0).color(th.accent));
+                                    ui.add_space(6.0);
+                                }
+                                ui.label(txt(self.update_status.clone(), 12.5, th.text));
+                            });
+                        }
+                        ui.add_space(14.0);
+                        if modal_button(ui, th, ui.available_width(), "Đóng", false, !self.update_checking).clicked() {
                             self.modal = Modal::None;
                         }
                     }
