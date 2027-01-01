@@ -674,7 +674,7 @@ def parse_5028_runtime(payload, var_names=None, functions=None, window_names=Non
     return d
 
 
-def _5028_state_ed(state, rect, fonts):
+def _5028_state_ed(state, rect, fonts, next_kind=None):
     # Dims are signed (text layers can sit at negative offsets); the
     # editor doubles are the signed values, not the u32 bit pattern.
     dims = struct.unpack("<4i", struct.pack("<4I", *state["dims"]))
@@ -690,7 +690,13 @@ def _5028_state_ed(state, rect, fonts):
         out += editor_font_map(state["font_pairs"], fonts)
         out += state["colours"]
     np = state.get("next_prefix", b"")
-    if state["kind"] == "image" and len(np) >= 16 and np[:4] == b"\x02\x00\x00\x00":
+    # McgsPro 3.5.2 inserts an 8B (u32=0, COLORREF) pair at np[4:12]:
+    #   image->image is 16B (02, 00, COLORREF, 01)
+    #   image->text  is 20B (02, 00, COLORREF, n_text_states, 01)
+    # Whereas 3.3.6 image->text with an empty image state is 16B:
+    #   (02, 00=empty_img_state, n_text_states<64, 01) -> MUST be kept intact!
+    if (state["kind"] == "image" and len(np) >= 16 and np[:4] == b"\x02\x00\x00\x00"
+            and (next_kind == "image" or len(np) >= 20 or _u32(np, 8) >= 256)):
         np = np[:4] + np[12:]
     out += np
     return out
@@ -770,8 +776,10 @@ def rebuild_5028(payload, fonts=None, var_names=None,
     else:
         out += editor_text(d["name"]) + write_count(12) + b"\x00\x00" + d["meta16"][:10]
     out += d["head"]
-    for state in d["states"]:
-        out += _5028_state_ed(state, rect, fonts)
+    states = d["states"]
+    for si, state in enumerate(states):
+        nxt_kind = states[si + 1]["kind"] if si + 1 < len(states) else None
+        out += _5028_state_ed(state, rect, fonts, next_kind=nxt_kind)
     out += _5028_tail_ed(d["tail"], var_names, functions, window_names)
     return out
 
