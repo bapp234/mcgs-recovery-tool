@@ -199,12 +199,82 @@ def stats_from_objects(objects):
             "window_names": win_names}
 
 
+def extract_origin_version(objects_dir=None, mcp_bytes=None):
+    """Đọc phiên bản McgsPro gốc từ MCGS_VERSION.bin hoặc từ nội dung file .MCP."""
+    if objects_dir is not None:
+        d = Path(objects_dir)
+        for p in sorted(d.glob("*MCGS_VERSION.bin")):
+            if ".raw." in p.name:
+                continue
+            raw = p.read_bytes()
+            if len(raw) >= 4:
+                n = struct.unpack_from("<I", raw, 0)[0]
+                if 4 <= n <= len(raw) - 4:
+                    txt = raw[4:4 + n].decode("utf-8", errors="ignore").strip("\x00").strip()
+                    if txt:
+                        return txt
+    if mcp_bytes:
+        m = re.search(
+            rb"M\x00c\x00g\x00s\x00P\x00r\x00o\x00 \x00(?:\d\x00)+\.\x00(?:\d\x00)+\.\x00(?:\d\x00)+(?:[^\x00].|\x00[^\x00]){0,40}",
+            mcp_bytes,
+        )
+        if m:
+            raw_u16 = m.group(0)
+            if len(raw_u16) % 2:
+                raw_u16 = raw_u16[:-1]
+            txt = raw_u16.decode("utf-16le", errors="ignore").split("\x00", 1)[0].strip()
+            if txt:
+                return txt
+    return ""
+
+
+def build_version_compat(origin_version, mode):
+    """Tính nhãn tên file & mô tả tương thích theo phiên bản gốc và chế độ khôi phục."""
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", origin_version or "")
+    if not m:
+        return "", "", "McgsPro 3.3.6 / 3.5.2"
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    v = f"{major}.{minor}.{patch}"
+    if (major, minor) >= (3, 5):
+        if mode == "partial":
+            return (
+                v,
+                f"goc-{v}_mo-muot-{v}_ep-chay-3.3.6",
+                f"Mở mượt trên McgsPro {v}+ · Ép chạy tương thích được trên McgsPro 3.3.6",
+            )
+        return (
+            v,
+            f"goc-{v}_mo-muot-{v}",
+            f"Mở mượt trên McgsPro {v}+ (file gốc nguyên vẹn)",
+        )
+    if (major, minor, patch) >= (3, 3, 6):
+        return (
+            v,
+            f"goc-{v}_mo-muot-3.3.6-3.5.2",
+            "Mở mượt trên cả McgsPro 3.3.6 và 3.5.2",
+        )
+    if mode in ("full", "mcp_file"):
+        return (
+            v,
+            f"goc-{v}_mo-muot-{v}-3.5.2",
+            f"Mở mượt trên McgsPro {v} đến 3.5.2 (file gốc nguyên vẹn)",
+        )
+    return (
+        v,
+        f"goc-{v}_mo-muot-3.3.6-3.5.2",
+        f"Bản gốc {v} · Đã dựng theo chuẩn mở mượt trên McgsPro 3.3.6 và 3.5.2",
+    )
+
+
 def scan(root):
     root = Path(root)
     if not root.exists():
         raise SystemExit(f"Đường dẫn không tồn tại: {root}")
     if root.is_file() and root.suffix.lower() == ".mcp":
-        locked = project_looks_locked(root.read_bytes())
+        raw_mcp = root.read_bytes()
+        locked = project_looks_locked(raw_mcp)
+        origin_ver = extract_origin_version(mcp_bytes=raw_mcp)
+        v_short, compat_tag, compat_summary = build_version_compat(origin_ver, "mcp_file")
         return {
             "input": str(root),
             "bk_found": False,
@@ -219,6 +289,10 @@ def scan(root):
             "variables": None,
             "window_names": [],
             "losses": [],
+            "origin_version": origin_ver,
+            "version_short": v_short,
+            "compat_file_tag": compat_tag,
+            "compat_summary_vi": compat_summary,
         }
     bk = find_bk(root)
     pair = find_pair(root)
@@ -233,8 +307,10 @@ def scan(root):
             "variables": None, "window_names": [],
             # Mode full giữ nguyên project gốc: không có losses runtime.
             "losses": [] if bk else LOSSES}
+    origin_ver = ""
     if objects:
         info.update(stats_from_objects(objects))
+        origin_ver = extract_origin_version(objects_dir=objects)
     elif pair:
         entries, _ = parse_index(pair)
         info["objects"] = len(entries)
@@ -243,11 +319,25 @@ def scan(root):
         with ascii_temp_dir() as tmp:
             extract_objects(pair, tmp)
             info.update(stats_from_objects(tmp))
+            origin_ver = extract_origin_version(objects_dir=tmp)
     elif bk:
-        pass  # Backup đầy đủ chỉ có #BKCompreProj.bin: giải nén .MCP gốc.
+        try:
+            origin_ver = extract_origin_version(mcp_bytes=expand_mcgszipe(bk.read_bytes()))
+        except Exception:
+            origin_ver = ""
     else:
         raise SystemExit("Không tìm thấy context.dat/index.dat hay thư mục "
                          "objects đã trích xuất trong thư mục đã chọn")
+    if not origin_ver and bk is not None:
+        try:
+            origin_ver = extract_origin_version(mcp_bytes=expand_mcgszipe(bk.read_bytes()))
+        except Exception:
+            pass
+    v_short, compat_tag, compat_summary = build_version_compat(origin_ver, info["mode"])
+    info["origin_version"] = origin_ver
+    info["version_short"] = v_short
+    info["compat_file_tag"] = compat_tag
+    info["compat_summary_vi"] = compat_summary
     return info
 
 
@@ -256,8 +346,12 @@ def write_report(path, info, out_mcp, extra_lines):
     lines = ["# Báo cáo khôi phục MCGS", ""]
     if demo:
         lines += ["> **⚠ BẢN DEMO** — File này được tạo bằng bản dùng thử MCGS Recovery Tool (tối đa 3 lần khôi phục).", "> Liên hệ nhà cung cấp và nhập key full để bỏ cảnh báo demo.", ""]
+    origin_ver = info.get("origin_version") or "không rõ"
+    compat_summary = info.get("compat_summary_vi") or "McgsPro 3.3.6 / 3.5.2"
     lines += [
              f"- Trường hợp: **{info['mode_vi']}**",
+             f"- Phiên bản gốc: **{origin_ver}**",
+             f"- Tương thích mở file: **{compat_summary}**",
              f"- Object: {info['objects']}",
              f"- Cửa sổ: {info['windows']}",
              f"- Control: {info['controls']}",
@@ -271,7 +365,7 @@ def write_report(path, info, out_mcp, extra_lines):
         lines += ["", "Backup có upload: file .MCP gốc được giải nén nguyên "
                   "vẹn, giữ group/comment/ảnh gốc."]
     lines += ["", "## Bước tiếp theo", "",
-              "1. Mở file .MCP bằng McgsPro đúng phiên bản (3.3.6), Windows "
+              f"1. Mở file .MCP bằng McgsPro phù hợp ({compat_summary}), Windows "
               "system locale Chinese (Simplified, Mainland China).",
               "2. Chạy config check (F4); lỗi driver/component thiếu trên máy "
               "không phải lỗi file khôi phục.",
@@ -661,12 +755,19 @@ def recover(root, out_mcp, report, replace_plugins=False,
                                              PYTHONIOENCODING="utf-8"),
                                     creationflags=NO_WINDOW)
             device_summaries = []
+            downgraded_styles = {}
             for line in proc.stdout:
                 line = line.rstrip()
                 m = re.match(r"MCGS_PLUGIN_REPLACE replaced=(\d+) "
                              r"kept=(\d+)", line)
                 if m:
                     plugin_replaced, plugin_kept = int(m.group(1)), int(m.group(2))
+                    continue
+                if line.startswith("STYLE_DOWNGRADED: "):
+                    parts = line[len("STYLE_DOWNGRADED: "):].split("|")
+                    if len(parts) >= 3:
+                        k = (parts[0], parts[1])
+                        downgraded_styles[k] = downgraded_styles.get(k, 0) + 1
                     continue
                 if line.startswith("DEVICE_SUMMARY: "):
                     try:
@@ -684,6 +785,19 @@ def recover(root, out_mcp, report, replace_plugins=False,
                 log(line)
             if proc.wait() != 0:
                 raise SystemExit("Pipeline dịch ngược thất bại, xem log ở trên")
+        if downgraded_styles:
+            total_dg = sum(downgraded_styles.values())
+            summary_dg = ", ".join(
+                f"{cnt}x {kind} style={old_s}->0"
+                for (kind, old_s), cnt in sorted(downgraded_styles.items())
+            )
+            msg_dg = (
+                f"Ép chạy tương thích: đã hạ kiểu giao diện đời cao ({summary_dg}) "
+                f"cho {total_dg} control về style chuẩn để mở chạy được trên cả "
+                "McgsPro 3.3.6 và 3.5.2 (giữ nguyên vị trí, biến và logic)."
+            )
+            log(f"[!!] {msg_dg}")
+            extra.append(f"- ⚠ {msg_dg}")
         if device_summaries:
             extra.append("")
             extra.append("## Danh sách Thiết bị & Driver PLC trong project")

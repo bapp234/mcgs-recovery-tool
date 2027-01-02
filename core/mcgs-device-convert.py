@@ -473,6 +473,106 @@ def _try_parse_modbus_32b_blob(raw_blob, ch_count):
     return cfg_ver, displays
 
 
+def _decode_cstr_field(payload, p):
+    if p + 4 > len(payload):
+        return None, p
+    slen = struct.unpack_from("<I", payload, p)[0]
+    p += 4
+    if not (1 <= slen <= 128) or p + slen > len(payload):
+        return None, p
+    raw = payload[p:p + slen]
+    p += slen
+    if not raw.endswith(b"\x00"):
+        return None, p
+    body = raw[:-1]
+    for enc in ("utf-8", "gbk"):
+        try:
+            return body.decode(enc), p
+        except UnicodeDecodeError:
+            pass
+    return None, p
+
+
+def _try_parse_register_table_v2_blob(raw_blob, ch_count):
+    """Family A2: Delta AS500 / DVP-50MC / ES3 / SE / Schneider TM200 (cfg_ver 2000..2003 + 36B + 0x1f40)."""
+    if len(raw_blob) < 40:
+        return None
+    payload = raw_blob[4:]
+    cfg_len, cfg_ver = struct.unpack_from("<2I", payload, 0)
+    if cfg_ver not in (2000, 2001, 2002, 2003) or cfg_len not in (14, 16, 18, 20, 24, 28, 32):
+        return None
+    tbl_off = cfg_len + 12
+    if tbl_off + 8 > len(payload):
+        return None
+    magic, blob_cnt = struct.unpack_from("<2I", payload, tbl_off)
+    if magic != 2000:
+        return None
+    if ch_count != 0 and ch_count != blob_cnt:
+        return None
+    def_off = tbl_off + 8 + blob_cnt * 36
+    if def_off + 8 > len(payload):
+        return None
+    magic8, reg_cnt = struct.unpack_from("<2I", payload, def_off)
+    if magic8 != 0x1F40 or not (1 <= reg_cnt <= 256):
+        return None
+
+    p = def_off + 8
+    groups = []
+    for _ in range(reg_cnt):
+        _desc, p = _decode_cstr_field(payload, p)
+        if _desc is None:
+            return None
+        letter, p = _decode_cstr_field(payload, p)
+        if letter is None:
+            return None
+        fmt1, p = _decode_cstr_field(payload, p)
+        if fmt1 is None:
+            return None
+        fmt2 = ""
+        if p + 4 <= len(payload):
+            n4 = struct.unpack_from("<I", payload, p)[0]
+            if (
+                2 <= n4 <= 16
+                and p + 4 + n4 <= len(payload)
+                and payload[p + 4:p + 4 + n4].endswith(b"\x00")
+                and payload[p + 4:p + 5] == b"%"
+            ):
+                fmt2_raw, p2 = _decode_cstr_field(payload, p)
+                if fmt2_raw is None:
+                    return None
+                fmt2 = fmt2_raw
+                p = p2
+        if p + 72 > len(payload):
+            return None
+        p += 72
+        groups.append((letter, fmt1.replace("%.", "%0"), fmt2.replace("%.", "%0")))
+
+    if p != len(payload):
+        return None
+    if ch_count == 0:
+        return 2000, []
+
+    displays = []
+    rec_base = tbl_off + 8
+    for i in range(blob_cnt):
+        _z0, group, waddr, _raw_addr, f4, f5, _f6, access, _f8 = struct.unpack_from(
+            "<9I", payload, rec_base + i * 36
+        )
+        if group >= len(groups) or access not in ACCESS:
+            return None
+        letter, fmt1, fmt2 = groups[group]
+        if f4 in MODBUS_TYPE_SUFFIX:
+            disp = f"{ACCESS[access]}{letter}{MODBUS_TYPE_SUFFIX[f4]}{fmt1 % waddr}"
+            if f4 == 90 and f5 > 0:
+                disp += f"_{f5}"
+        elif 0 <= f4 <= 31 and fmt2:
+            disp = f"{ACCESS[access]}{letter}_{fmt1 % waddr}_{fmt2 % f4}"
+        else:
+            return None
+        displays.append(disp)
+    return 2000, displays
+
+
 def _fallback_generic_driver_blob(raw_blob, ch_count):
     """Nhánh dự phòng cho driver lạ: giữ nguyên raw_blob + toàn bộ biến, dùng nhãn tạm CH0001.."""
     cw = 0
@@ -483,7 +583,7 @@ def _fallback_generic_driver_blob(raw_blob, ch_count):
     if cw == 0 and len(raw_blob) >= 12:
         v32 = struct.unpack_from("<I", raw_blob, 8)[0]
         if 2000 <= v32 <= 2003:
-            cw = v32
+            cw = 2000
     return cw, [f"CH{i + 1:04d}" for i in range(ch_count)]
 
 
@@ -495,6 +595,7 @@ def _parse_driver_blob(raw_blob, ch_count, driver_name):
         _try_parse_v20k_channel_table_blob,
         _try_parse_omron_nj_blob,
         _try_parse_modbus_32b_blob,
+        _try_parse_register_table_v2_blob,
     ):
         res = fn(raw_blob, ch_count)
         if res is not None:
