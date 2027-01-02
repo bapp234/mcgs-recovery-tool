@@ -320,7 +320,14 @@ def rebuild_5025(payload, fonts=None, var_names=None,
     main += struct.pack("<I", words[3]) + editor_text("")
     main += struct.pack("<2I", words[5], words[6])
     main += unit_block + editor_text("") + extra
-    style = 0x100 | ((c["version"] >> 24) << 16)
+    style_idx = c["version"] >> 24
+    if style_idx > 3:
+        # Style giao diện > 3 (vd style=9 chỉ có từ McgsPro 3.5.2) làm 3.3.6 báo
+        # '数据读取失败,数据可能已损坏' -> hạ về style chuẩn 0 để mở chạy được trên
+        # cả 3.3.6 lẫn 3.5.2 (giữ nguyên 100% vị trí, kích thước, biến và logic).
+        print(f"STYLE_DOWNGRADED: 0x5025|{style_idx}|0|{c['name']}", flush=True)
+        style_idx = 0
+    style = 0x100 | (style_idx << 16)
     out = struct.pack("<f", 325.1)
     out += struct.pack("<2I", style, c["flag"] << 24)
     out += b"\x00" * 8 + editor_text("") + c["rect_pen_brush"]

@@ -279,14 +279,60 @@ fn run_core_inner(core: &Path, args: &[String], tx: &Sender<String>) -> i32 {
     code
 }
 
-fn recover_one(input:&str,out_root:&Path,reserved:&mut Vec<PathBuf>,tx:&Sender<String>,replace_plugins:bool,reset_password:bool) -> (i32, PathBuf) {
+fn output_mcp_filename(input: &str, compat_file_tag: &str) -> String {
+    let p = Path::new(input);
+    let raw_stem = if p.is_file() {
+        p.file_stem().and_then(|s| s.to_str()).unwrap_or("recovered")
+    } else {
+        p.file_name().and_then(|s| s.to_str()).unwrap_or("recovered")
+    };
+    let sanitized: String = raw_stem
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | ' ' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('_');
+    let stem: String = if trimmed.is_empty() {
+        "recovered".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    };
+    let tag = compat_file_tag.trim();
+    if tag.is_empty() {
+        "recovered.mcp".to_string()
+    } else {
+        format!("{stem}_{tag}.mcp")
+    }
+}
+
+fn scan_compat_tag(input: &str) -> String {
+    let (stx, srx) = channel::<String>();
+    let code = run_core(&["scan".into(), input.into()], &stx);
+    drop(stx);
+    if code != 0 {
+        return String::new();
+    }
+    for line in srx {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            if let Some(tag) = v["compat_file_tag"].as_str() {
+                return tag.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn recover_one(input:&str,out_root:&Path,reserved:&mut Vec<PathBuf>,tx:&Sender<String>,replace_plugins:bool,reset_password:bool,compat_file_tag:&str) -> (i32, PathBuf, PathBuf) {
     // Tự bổ sung component ActiveX còn thiếu + cảnh báo locale
     // (chạy 1 lần/tiến trình, các lần sau lấy cảnh báo đã lưu).
     let env_warnings=activex::ensure(&mut |l|{let _=tx.send(l);});
     let st=license::load_state();
     if !st.full && st.demo_remaining()==0 {
         let _=tx.send("[XX] Bản dùng thử đã hết lượt. Vào menu Kích hoạt(K) để nhập key.".into());
-        return (3, out_root.to_path_buf());
+        return (3, out_root.to_path_buf(), out_root.join("recovered.mcp"));
     }
     let mut out=unique_output_dir(out_root,Path::new(input),reserved);
     if !st.full {
@@ -301,9 +347,15 @@ fn recover_one(input:&str,out_root:&Path,reserved:&mut Vec<PathBuf>,tx:&Sender<S
     let mut core_args=vec!["recover".into(),
         if replace_plugins{"--replace-missing-plugins".into()}else{"--no-replace-missing-plugins".into()}];
     if reset_password{core_args.push("--reset-project-password".into());}
+    let resolved_tag = if compat_file_tag.trim().is_empty() {
+        scan_compat_tag(input)
+    } else {
+        compat_file_tag.to_string()
+    };
+    let out_file = out.join(output_mcp_filename(input, &resolved_tag));
     core_args.extend([
         input.into(),
-        out.join("recovered.mcp").to_string_lossy().into_owned(),
+        out_file.to_string_lossy().into_owned(),
         out.join("bao-cao-khoi-phuc.md").to_string_lossy().into_owned()]);
     let (ctx, crx) = channel::<String>();
     let fwd_tx = tx.clone();
@@ -341,7 +393,7 @@ fn recover_one(input:&str,out_root:&Path,reserved:&mut Vec<PathBuf>,tx:&Sender<S
     if code==0 && !st.full {
         license::record_demo_success();
     }
-    (code, out)
+    (code, out, out_file)
 }
 
 /// Cờ thay plugin thiếu component: mặc định TẮT (bảng Recipe/báo lỗi
@@ -378,7 +430,7 @@ fn cli(args: &[String]) -> i32 {
             let (replace,reset,rest)=parse_replace_flag(&args[1..]);
             if rest.len()!=2 { eprintln!("Cách dùng: mcgs-recovery-tool recover [--replace-plugins] [--reset-project-password] <backup> <thư_mục_xuất_chung>"); 2 }
             else { let mut reserved=Vec::new();
-                recover_one(&rest[0],&PathBuf::from(&rest[1]),&mut reserved,&tx,replace,reset).0 }
+                recover_one(&rest[0],&PathBuf::from(&rest[1]),&mut reserved,&tx,replace,reset,"").0 }
         }
         "batch" if args.len() >= 3 => {
             let (replace,reset,rest)=parse_replace_flag(&args[1..]);
@@ -390,7 +442,7 @@ fn cli(args: &[String]) -> i32 {
                 let total=rest.len()-1; let mut ok=0usize; let mut fail=0usize;
                 for (i,input) in rest[1..].iter().enumerate() {
                     let _=tx.send(format!("[OK] [{}/{}] {}",i+1,total,input));
-                    let (c,_out)=recover_one(input,&out_root,&mut reserved,&tx,replace,reset);
+                    let (c,_out,_file)=recover_one(input,&out_root,&mut reserved,&tx,replace,reset,"");
                     if c!=0{code=c;fail+=1;}else{ok+=1;}
                 }
                 let _=tx.send(format!("[{}] Tổng kết hàng đợi: {ok}/{total} thành công, {fail} thất bại.",if fail==0{"OK"}else{"!!"}));
@@ -1124,7 +1176,7 @@ impl App {
                 let _ = tx.send(GuiMsg::ItemStart(idx));
                 line(&tx, format!("[OK] [{}/{}] {}", step + 1, total, path));
                 // Quét tự động trước khi chạy, báo trong log.
-                let scan_info = std::sync::Arc::new(std::sync::Mutex::new((None::<u64>, None::<u64>)));
+                let scan_info = std::sync::Arc::new(std::sync::Mutex::new((None::<u64>, None::<u64>, String::new())));
                 let (scan_tx, scan_rx) = channel::<String>();
                 let tx2 = tx.clone();
                 let info2 = scan_info.clone();
@@ -1135,14 +1187,22 @@ impl App {
                                 serde_json::Value::Null => "—".into(),
                                 o => o.to_string().trim_matches('"').to_string(),
                             };
+                            let compat_tag = v["compat_file_tag"].as_str().unwrap_or("").to_string();
+                            let origin_ver = v["origin_version"].as_str().unwrap_or("").trim().to_string();
+                            let compat_sum = v["compat_summary_vi"].as_str().unwrap_or("").trim().to_string();
                             if let Ok(mut g) = info2.lock() {
-                                *g = (v["windows"].as_u64(), v["controls"].as_u64());
+                                *g = (v["windows"].as_u64(), v["controls"].as_u64(), compat_tag);
                             }
                             let _ = tx2.send(GuiMsg::Line(format!(
                                 "[OK] Quét: {} · {} object · {} cửa sổ · {} control · {} biến",
                                 get("mode_vi"), get("objects"), get("windows"),
                                 get("controls"), get("variables")
                             )));
+                            if !origin_ver.is_empty() {
+                                let _ = tx2.send(GuiMsg::Line(format!(
+                                    "[OK] Phiên bản gốc: {origin_ver} · {compat_sum}"
+                                )));
+                            }
                             if v["mode"] != "full" && v["mode"] != "mcp_file" {
                                 if let Some(losses) = v["losses"].as_array() {
                                     for loss in losses.iter().filter_map(|x| x.as_str()) {
@@ -1158,7 +1218,10 @@ impl App {
                 let scan_code = run_core(&["scan".into(), path.clone()], &scan_tx);
                 drop(scan_tx);
                 let _ = fwd.join();
-                let (windows, controls) = scan_info.lock().map(|g| *g).unwrap_or((None, None));
+                let (windows, controls, compat_tag) = scan_info
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or((None, None, String::new()));
                 if scan_code != 0 {
                     code = scan_code;
                     fail_count += 1;
@@ -1175,10 +1238,9 @@ impl App {
                 let fwd2 = std::thread::spawn(move || {
                     for l in core_rx { let _ = tx3.send(GuiMsg::Line(l)); }
                 });
-                let (c, out_dir) = recover_one(path, &out_root, &mut reserved, &core_tx, false, true);
+                let (c, out_dir, out_file) = recover_one(path, &out_root, &mut reserved, &core_tx, false, true, &compat_tag);
                 drop(core_tx);
                 let _ = fwd2.join();
-                let out_file = out_dir.join("recovered.mcp");
                 let (success, file_opt, size) = if c == 0 && out_file.exists() {
                     let sz = std::fs::metadata(&out_file).map(|m| m.len()).ok();
                     (true, Some(out_file), sz)
@@ -3285,6 +3347,19 @@ mod ui_tests {
         assert!(plain.contains("KẾT QUẢ: THÀNH CÔNG"));
         assert!(plain.contains("recovered.mcp (4,57 MB · 41 cửa sổ · 2312 control)"));
         assert!(plain.starts_with("===="));
+    }
+
+    #[test]
+    fn output_mcp_filename_includes_compat_tag_or_fallback() {
+        assert_eq!(
+            output_mcp_filename("E:\\backups\\Backup1", "goc-3.5.2_mo-muot-3.5.2_ep-chay-3.3.6"),
+            "Backup1_goc-3.5.2_mo-muot-3.5.2_ep-chay-3.3.6.mcp"
+        );
+        assert_eq!(
+            output_mcp_filename("E:\\backups\\test2 loi", "goc-3.3.6_mo-muot-3.3.6-3.5.2"),
+            "test2_loi_goc-3.3.6_mo-muot-3.3.6-3.5.2.mcp"
+        );
+        assert_eq!(output_mcp_filename("E:\\backups\\x", ""), "recovered.mcp");
     }
 
     #[test]
