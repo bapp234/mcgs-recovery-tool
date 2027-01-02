@@ -496,9 +496,12 @@ pub struct LocalDriverCluster {
 }
 
 fn is_driver_payload_ext(name_lower: &str) -> bool {
-    [".ui", ".dll", ".so", ".map", ".ini", ".xml", ".cfg", ".png", ".bmp"]
-        .iter()
-        .any(|ext| name_lower.ends_with(ext))
+    [
+        ".ui", ".dll", ".so", ".map", ".ini", ".xml", ".cfg", ".png", ".bmp",
+        ".der", ".pem", ".crt", ".key", ".chm",
+    ]
+    .iter()
+    .any(|ext| name_lower.ends_with(ext))
 }
 
 fn safe_ascii_stem(ui_name: &str) -> String {
@@ -558,16 +561,142 @@ fn build_cluster_from_files(
     None
 }
 
+fn collect_companion_subdir_files(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut sub_entries = Vec::new();
+    for entry in rd.flatten() {
+        sub_entries.push(entry.path());
+    }
+    // Bỏ qua thư mục con nếu bên trong có .ui riêng (đó là driver độc lập khác).
+    let has_own_ui = sub_entries.iter().any(|p| {
+        p.is_file()
+            && p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".ui"))
+    });
+    if has_own_ui {
+        return;
+    }
+    for p in sub_entries {
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let rel = if prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if p.is_dir() {
+            collect_companion_subdir_files(&p, &rel, out);
+        } else if p.is_file() && is_driver_payload_ext(&name.to_ascii_lowercase()) {
+            if let Ok(bytes) = std::fs::read(&p) {
+                out.push((rel, bytes));
+            }
+        }
+    }
+}
+
+fn extract_rar_to_temp(rar_path: &Path) -> Result<PathBuf, String> {
+    static RAR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = RAR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("mcgs_rar_{}_{}", std::process::id(), seq));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)
+        .map_err(|e| format!("không tạo được thư mục tạm giải nén .rar: {e}"))?;
+
+    let dir_nonempty = |d: &Path| {
+        std::fs::read_dir(d)
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(false)
+    };
+
+    let mut ok = false;
+    // 1) tar tích hợp sẵn trên Windows 10/11 (bsdtar hỗ trợ cả .rar)
+    let mut c_tar = std::process::Command::new("tar");
+    if let Ok(out) = crate::no_window(&mut c_tar)
+        .arg("-xf")
+        .arg(rar_path)
+        .arg("-C")
+        .arg(&tmp)
+        .output()
+    {
+        if out.status.success() && dir_nonempty(&tmp) {
+            ok = true;
+        }
+    }
+    // 2) WinRAR UnRAR.exe nếu có
+    if !ok {
+        for unrar in [
+            r"C:\Program Files\WinRAR\UnRAR.exe",
+            r"C:\Program Files (x86)\WinRAR\UnRAR.exe",
+        ] {
+            if Path::new(unrar).is_file() {
+                let mut c = std::process::Command::new(unrar);
+                if let Ok(out) = crate::no_window(&mut c)
+                    .args(["x", "-o+", "-inul"])
+                    .arg(rar_path)
+                    .arg(format!("{}\\", tmp.display()))
+                    .output()
+                {
+                    if out.status.success() && dir_nonempty(&tmp) {
+                        ok = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // 3) 7-Zip 7z.exe nếu có
+    if !ok {
+        for z7 in [
+            r"C:\Program Files\7-Zip\7z.exe",
+            r"C:\Program Files (x86)\7-Zip\7z.exe",
+        ] {
+            if Path::new(z7).is_file() {
+                let mut c = std::process::Command::new(z7);
+                if let Ok(out) = crate::no_window(&mut c)
+                    .args(["x", "-y", &format!("-o{}", tmp.display())])
+                    .arg(rar_path)
+                    .output()
+                {
+                    if out.status.success() && dir_nonempty(&tmp) {
+                        ok = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if ok {
+        Ok(tmp)
+    } else {
+        let _ = std::fs::remove_dir_all(&tmp);
+        Err("Cần giải nén thủ công hoặc cài WinRAR/7-Zip".into())
+    }
+}
+
 fn scan_local_dir_recursive(
     dir: &Path,
+    depth: usize,
     out: &mut Vec<LocalDriverCluster>,
     log: &mut dyn FnMut(String),
 ) {
+    if depth > 4 {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     let mut subdirs = Vec::new();
     let mut zips = Vec::new();
+    let mut rars = Vec::new();
     let mut files = Vec::new();
     for entry in rd.flatten() {
         let p = entry.path();
@@ -579,8 +708,11 @@ fn scan_local_dir_recursive(
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
-            if name.to_ascii_lowercase().ends_with(".zip") {
+            let low = name.to_ascii_lowercase();
+            if low.ends_with(".zip") {
                 zips.push((name, p));
+            } else if low.ends_with(".rar") {
+                rars.push((name, p));
             } else if !name.is_empty() {
                 if let Ok(bytes) = std::fs::read(&p) {
                     files.push((name, bytes));
@@ -588,8 +720,17 @@ fn scan_local_dir_recursive(
             }
         }
     }
+    subdirs.sort();
+    zips.sort_by(|a, b| a.0.cmp(&b.0));
+    rars.sort_by(|a, b| a.0.cmp(&b.0));
+
     if !files.is_empty() {
-        if let Some(cluster) = build_cluster_from_files(files, dir.display().to_string(), log) {
+        if let Some(mut cluster) = build_cluster_from_files(files, dir.display().to_string(), log) {
+            for sub in &subdirs {
+                if let Some(sname) = sub.file_name().and_then(|s| s.to_str()) {
+                    collect_companion_subdir_files(sub, sname, &mut cluster.files);
+                }
+            }
             out.push(cluster);
         }
     }
@@ -633,12 +774,36 @@ fn scan_local_dir_recursive(
             }
         }
     }
+    for (rname, rp) in rars {
+        match extract_rar_to_temp(&rp) {
+            Ok(tmp) => {
+                let before = out.len();
+                let mut logged_77 = false;
+                let mut sub_log = |msg: String| {
+                    if msg.contains("MCGSE 7.7") {
+                        logged_77 = true;
+                    }
+                    log(msg);
+                };
+                scan_local_dir_recursive(&tmp, depth + 1, out, &mut sub_log);
+                let _ = std::fs::remove_dir_all(&tmp);
+                if out.len() == before && !logged_77 {
+                    log(format!(
+                        "[!!] Bỏ qua file .rar không tương thích McgsPro 3.x (MCGSE 7.7 cũ hoặc thiếu .ui/.dll): {rname}"
+                    ));
+                }
+            }
+            Err(e) => {
+                log(format!("[!!] Không giải nén được file .rar '{rname}': {e}"));
+            }
+        }
+    }
     for sub in subdirs {
-        scan_local_dir_recursive(&sub, out, log);
+        scan_local_dir_recursive(&sub, depth + 1, out, log);
     }
 }
 
-/// Quét đệ quy thư mục kho driver local của người dùng (hỗ trợ cả thư mục giải nén lẫn `.zip`),
+/// Quét đệ quy thư mục kho driver local của người dùng (hỗ trợ thư mục giải nén, `.zip` và `.rar`),
 /// chỉ giữ các cụm driver chuẩn McgsPro 3.x (`.ui` + `.dll`/`.so`) và bỏ qua gói MCGSE 7.7 cũ.
 pub fn scan_local_driver_source(
     src_dir: &Path,
@@ -652,8 +817,14 @@ pub fn scan_local_driver_source(
         ));
         return clusters;
     }
-    scan_local_dir_recursive(src_dir, &mut clusters, log);
-    clusters
+    scan_local_dir_recursive(src_dir, 0, &mut clusters, log);
+    // Nếu có nhiều phiên bản trùng tên .ui, giữ bản sau cùng (mới hơn theo thứ tự tên).
+    let mut dedup: std::collections::BTreeMap<String, LocalDriverCluster> =
+        std::collections::BTreeMap::new();
+    for cl in clusters {
+        dedup.insert(cl.ui_name.to_ascii_lowercase(), cl);
+    }
+    dedup.into_values().collect()
 }
 
 /// Cài các cụm driver McgsPro 3.x tìm thấy trong `src_dir` vào từng bản cài `targets`
@@ -704,10 +875,23 @@ pub fn install_local_drivers_into(
             }
             let mut wrote_any = false;
             let mut err_flag = false;
-            for (fname, bytes) in &cl.files {
-                let dest = dest_dir.join(fname);
+            for (rel, bytes) in &cl.files {
+                if rel.split(['/', '\\']).any(|seg| seg == ".." || seg.is_empty()) {
+                    continue;
+                }
+                let dest = dest_dir.join(rel);
                 if dest.exists() {
                     continue;
+                }
+                if let Some(parent) = dest.parent() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        log(format!(
+                            "CẢNH BÁO: không tạo được thư mục {} ({e}).",
+                            parent.display()
+                        ));
+                        err_flag = true;
+                        break;
+                    }
                 }
                 if let Err(e) = std::fs::write(&dest, bytes) {
                     log(format!(
@@ -1018,6 +1202,29 @@ mod tests {
         assert_eq!(
             std::fs::read(target.join("Drivers/PLC/Local/new_plc/new_plc.ui")).unwrap(),
             b"new_ui"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_local_drivers_preserves_companion_subdir() {
+        let base = std::env::temp_dir().join("mcgs_local_subdir_test");
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("repo").join("OpcUa");
+        let certs = src.join("certs");
+        std::fs::create_dir_all(&certs).unwrap();
+        std::fs::write(src.join("OpcuaServer.ui"), b"ui").unwrap();
+        std::fs::write(src.join("opcuaserver.dll"), b"dll").unwrap();
+        std::fs::write(certs.join("opcua_cert.der"), b"cert").unwrap();
+
+        let target = base.join("McgsPro").join("Program");
+        std::fs::create_dir_all(&target).unwrap();
+
+        let mut logs = Vec::new();
+        super::install_local_drivers_into(&base.join("repo"), &[target.clone()], &mut |l| logs.push(l));
+        assert_eq!(
+            std::fs::read(target.join("Drivers/PLC/Local/OpcuaServer/certs/opcua_cert.der")).unwrap(),
+            b"cert"
         );
         let _ = std::fs::remove_dir_all(&base);
     }
